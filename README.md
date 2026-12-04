@@ -526,6 +526,25 @@ wt-core init fish > ~/.config/fish/conf.d/wt.fish
 ```
 </details>
 
+### Non-interactive Bash and scripts
+
+Call `wt-core` directly from scripts. The sourced `wt` function is for shell
+integration (including changing the current shell's directory), which a
+standalone executable cannot do for its caller.
+
+If an existing script needs an executable named `wt`, install the supported
+shim from this checkout:
+
+```bash
+install -Dm755 bindings/bash/wt-shim ~/.local/bin/wt
+```
+
+The shim uses the `wt` function if Bash already loaded it, for example through
+`BASH_ENV`. Otherwise it runs `wt-core` with the original arguments. Both
+`~/.local/bin` and the directory containing `wt-core` must be on `PATH`.
+Do not write a shim that calls a bare `wt` without checking for the function:
+when the binding is missing, Bash can find that same shim again.
+
 ## Install
 
 ```bash

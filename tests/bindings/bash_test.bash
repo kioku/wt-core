@@ -15,6 +15,31 @@ trap 'rm -rf "$WORK"' EXIT
 pass() { printf '  ✓ %s\n' "$1"; }
 fail() { printf '  ✗ %s\n' "$1"; exit 1; }
 
+# Put the executable on PATH under its installed name. Exercise the shim
+# itself, not the wt function sourced by this test runner.
+mkdir -p "$WORK/bin"
+cp "$REPO_ROOT/bindings/bash/wt-shim" "$WORK/bin/wt"
+shim="$WORK/bin/wt"
+expected=$(wt-core merge --help)
+for startup in unset empty no-function; do
+    case "$startup" in
+        unset) actual=$(env -u BASH_ENV PATH="$WORK/bin:$PATH" "$shim" merge --help) ;;
+        empty) actual=$(env BASH_ENV= PATH="$WORK/bin:$PATH" "$shim" merge --help) ;;
+        no-function) actual=$(env BASH_ENV=/dev/null PATH="$WORK/bin:$PATH" "$shim" merge --help) ;;
+    esac
+    [[ "$actual" == "$expected" ]] || fail "wt shim ($startup): expected native help"
+done
+pass "wt shim: no shell function falls back to wt-core"
+
+cat >"$WORK/bash-env" <<'EOF'
+wt() { printf '<%s>\n' "$@"; return 23; }
+EOF
+rc=0
+actual=$(env BASH_ENV="$WORK/bash-env" PATH="$WORK/bin:$PATH" "$shim" 'two words' --flag) || rc=$?
+[[ "$actual" == $'<two words>\n<--flag>' && "$rc" == 23 ]] \
+    || fail "wt shim: expected loaded function, original arguments and exit status"
+pass "wt shim: preserves the loaded function and its exit status"
+
 # ── Setup ────────────────────────────────────────────────────────────
 git init "$WORK/repo" >/dev/null 2>&1
 cd "$WORK/repo"
