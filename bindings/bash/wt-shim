@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Bash has already loaded BASH_ENV for this non-interactive shell, if set.
+# Call a loaded function, never another executable named wt on PATH.
+if declare -F wt >/dev/null; then
+    wt "$@"
+else
+    exec wt-core "$@"
+fi
