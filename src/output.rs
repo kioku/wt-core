@@ -487,6 +487,8 @@ pub struct JsonMergeOperation {
     pub push_done: bool,
     pub pending_actions: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub finish_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub recovery: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state_path: Option<String>,
