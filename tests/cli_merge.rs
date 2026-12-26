@@ -4106,6 +4106,56 @@ fn setup_repo_with_upstream() -> (fixtures::TestRepo, tempfile::TempDir) {
 }
 
 #[test]
+fn status_checks_an_unrecorded_push_once_and_finish_rechecks() {
+    let (repo, upstream) = setup_repo_with_upstream();
+    let dir = repo.path();
+    let source = create_conflicted_merge_at(&dir, "feature/check", false, true);
+    std::fs::write(dir.join("shared.txt"), "resolved\n").expect("resolve");
+    run_git(&["add", "shared.txt"], &dir);
+    run_git(&["worktree", "lock", source.to_str().expect("path")], &dir);
+    wt_core()
+        .current_dir(&dir)
+        .args(["merge", "--continue"])
+        .assert()
+        .success();
+    let journal = dir.join(".git/wt-core/merge-operation.json");
+    let before = std::fs::read(&journal).expect("pending cleanup");
+    let old = git_rev_parse(upstream.path(), "main");
+    run_git(&["push", "origin", "main"], &dir);
+    let trace = dir.join(".git/status-events");
+    let status = wt_core()
+        .current_dir(&dir)
+        .env("GIT_TRACE2_EVENT", &trace)
+        .args(["merge", "--status", "--json"])
+        .assert()
+        .success();
+    let report: serde_json::Value =
+        serde_json::from_slice(&status.get_output().stdout).expect("status");
+    assert_eq!(report["state"], "published");
+    assert_eq!(report["push_done"], true);
+    let queries = std::fs::read_to_string(trace)
+        .expect("trace")
+        .lines()
+        .filter(|line| {
+            let event: serde_json::Value = serde_json::from_str(line).expect("event");
+            event["event"] == "start" && event["argv"][1] == "ls-remote"
+        })
+        .count();
+    assert_eq!(queries, 1);
+    run_git(&["update-ref", "refs/heads/main", &old], upstream.path());
+    wt_core()
+        .current_dir(&dir)
+        .args([
+            "merge",
+            "--finish",
+            report["finish_key"].as_str().expect("key"),
+        ])
+        .assert()
+        .code(5);
+    assert_eq!(std::fs::read(journal).expect("journal retained"), before);
+}
+
+#[test]
 fn finish_requires_current_publication_and_keeps_source() {
     let (repo, upstream) = setup_repo_with_upstream();
     let dir = repo.path();
