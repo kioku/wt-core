@@ -309,7 +309,7 @@ pub fn add(repo: &RepoRoot, branch: &BranchName, base: Option<&str>) -> Result<A
 
 /// Resolve and return the path of an existing worktree for the given branch.
 pub fn go(repo: &RepoRoot, branch: &BranchName) -> Result<GoResult> {
-    let worktrees = git::registration_snapshot(repo)?;
+    let (worktrees, layout) = git::navigation_entries(repo, false)?;
 
     let mut matches = worktrees
         .iter()
@@ -325,7 +325,7 @@ pub fn go(repo: &RepoRoot, branch: &BranchName) -> Result<GoResult> {
             #[cfg(unix)]
             let directory = same_file::Handle::from_path(&wt.path)
                 .map_err(|_| AppError::conflict("cannot open registered checkout"))?;
-            git::verify_navigation(repo, wt)?;
+            git::verify_navigation(repo, wt, layout.as_ref(), &worktrees)?;
             Ok(GoResult {
                 #[cfg(unix)]
                 directory,
@@ -1232,7 +1232,7 @@ pub fn doctor(repo: &RepoRoot) -> Result<Vec<Diagnostic>> {
     let mut diags = Vec::new();
 
     // Always inspect registrations, including worktrees outside .worktrees.
-    let worktrees = git::navigation_entries(repo, true)?;
+    let (worktrees, _) = git::navigation_entries(repo, true)?;
     let managed_paths: Vec<_> = worktrees.iter().map(|wt| &wt.path).collect();
     let wt_dir = worktrees_dir(repo)?;
     match std::fs::read_dir(&wt_dir) {
