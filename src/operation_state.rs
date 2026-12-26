@@ -90,6 +90,17 @@ impl MergeLifecycleLock {
     }
 }
 
+// A concurrent fork can retain an open file description until exec.
+// Closing only our descriptor can leave a transient probe holding the lock.
+fn probe_available(file: &fs::File) -> io::Result<bool> {
+    let available = try_lock_exclusive(file)?;
+    #[cfg(unix)]
+    if available {
+        release_parent_lock(file);
+    }
+    Ok(available)
+}
+
 /// Report whether an already-created lifecycle lock is currently owned, without creating the state directory or lock file.
 ///
 /// Read-only status uses this probe so a live pre-merge hook is reported as
@@ -126,7 +137,7 @@ pub(crate) fn lock_is_held(path: &Path) -> Result<bool> {
             )))
         }
     };
-    let locked = !try_lock_exclusive(&file).map_err(|error| {
+    let locked = !probe_available(&file).map_err(|error| {
         AppError::git(format!(
             "cannot inspect managed merge lifecycle lock '{}': {error}",
             path.display()
@@ -170,7 +181,7 @@ fn child_lock_is_held(parent_path: &Path) -> Result<bool> {
                 path.display()
             ))
         })?;
-    Ok(!try_lock_exclusive(&file).map_err(|error| {
+    Ok(!probe_available(&file).map_err(|error| {
         AppError::git(format!(
             "cannot inspect managed merge lifecycle child lock '{}': {error}",
             path.display()
@@ -236,7 +247,7 @@ pub(crate) fn acquire_merge_lifecycle_lock(path: &Path) -> Result<MergeLifecycle
         ensure_private_file(&child_lock_path).inspect_err(|_| {
             release_parent_lock(&file);
         })?;
-        let child_available = try_lock_exclusive(&child_file).map_err(|error| {
+        let child_available = probe_available(&child_file).map_err(|error| {
             release_parent_lock(&file);
             AppError::git(format!(
                 "cannot inspect managed merge lifecycle child lock '{}': {error}",
@@ -581,6 +592,21 @@ mod tests {
         replace_existing(&temporary, &destination).expect("atomic replacement");
         assert_eq!(fs::read(&destination).expect("replacement"), b"new");
         assert!(!temporary.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_releases_lease_even_with_an_inherited_descriptor() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join("lease");
+        let file = open_child_lock(&path).expect("lease");
+        let inherited = file.try_clone().expect("shared file description");
+        assert!(probe_available(&file).expect("probe"));
+        drop(file);
+        let other = open_child_lock(&path).expect("independent descriptor");
+        assert!(try_lock_exclusive(&other).expect("probe must have unlocked"));
+        assert!(!probe_available(&inherited).expect("owner still holds lease"));
+        drop(inherited);
     }
 
     #[test]
