@@ -44,6 +44,21 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+pub struct AddFailure {
+    pub error: AppError,
+    /// Set only after attempting creation. The path is never a navigation target.
+    pub attempted_path: Option<PathBuf>,
+}
+
+impl From<AppError> for AddFailure {
+    fn from(error: AppError) -> Self {
+        Self {
+            error,
+            attempted_path: None,
+        }
+    }
+}
+
 /// Result of a successful `add` operation.
 pub struct AddResult {
     pub worktree_path: PathBuf,
@@ -233,18 +248,19 @@ fn worktrees_dir(repo: &RepoRoot) -> Result<PathBuf> {
 ///
 /// When `base` is provided, a new branch is always created from that
 /// revision (remote tracking is skipped).
-pub fn add(repo: &RepoRoot, branch: &BranchName, base: Option<&str>) -> Result<AddResult> {
+pub fn add(
+    repo: &RepoRoot,
+    branch: &BranchName,
+    base: Option<&str>,
+) -> std::result::Result<AddResult, AddFailure> {
     // Refuse if branch already exists locally.
     if git::branch_exists(repo, branch) {
-        return Err(AppError::conflict(format!(
-            "branch '{}' already exists",
-            branch
-        )));
+        return Err(AppError::conflict(format!("branch '{}' already exists", branch)).into());
     }
 
     // Validate base revision if specified.
     if let Some(rev) = base.filter(|rev| !git::rev_exists(repo, rev)) {
-        return Err(AppError::git(format!("revision '{rev}' not found")));
+        return Err(AppError::git(format!("revision '{rev}' not found")).into());
     }
 
     let lifecycle_lock = acquire_merge_lifecycle_lock(repo)?;
@@ -258,7 +274,8 @@ pub fn add(repo: &RepoRoot, branch: &BranchName, base: Option<&str>) -> Result<A
         return Err(AppError::conflict(format!(
             "worktree directory already exists: {}",
             wt_dir.display()
-        )));
+        ))
+        .into());
     }
 
     // Determine whether to track a remote branch:
@@ -272,27 +289,34 @@ pub fn add(repo: &RepoRoot, branch: &BranchName, base: Option<&str>) -> Result<A
         None
     };
 
-    git::add_worktree(
-        repo,
-        &wt_dir,
-        branch,
-        effective_base.as_deref().or(base),
-        &lifecycle_lock,
-    )?;
+    let complete = || -> Result<()> {
+        git::add_worktree(
+            repo,
+            &wt_dir,
+            branch,
+            effective_base.as_deref().or(base),
+            &lifecycle_lock,
+        )?;
 
-    // Set upstream so `git pull`/`git push` work without arguments.
-    if tracking {
-        git::set_upstream(repo, branch, &lifecycle_lock)?;
-    }
-
-    // Checkout hooks run before we write project links or return a cd path.
-    if layout != crate::external::Layout::read(repo)?
-        || (layout.is_some() && go(repo, branch)?.worktree_path != wt_dir)
-    {
-        return Err(AppError::conflict(
-            "external worktree changed during checkout",
-        ));
-    }
+        // Hooks can change ordinary checkouts too. Never set up project links
+        // or return a navigation path until the requested branch is verified.
+        if layout != crate::external::Layout::read(repo)?
+            || go(repo, branch)
+                .map_err(|error| AppError::conflict(error.message))?
+                .worktree_path
+                != wt_dir
+        {
+            return Err(AppError::conflict("worktree changed during checkout"));
+        }
+        if tracking {
+            git::set_upstream(repo, branch, &lifecycle_lock)?;
+        }
+        Ok(())
+    };
+    complete().map_err(|error| AddFailure {
+        error,
+        attempted_path: Some(wt_dir.clone()),
+    })?;
     let symlink_report = symlinks::apply_symlinks(repo, &wt_dir);
     let setup_recommendation = symlinks::is_pnpm_workspace(repo)
         .then(|| symlinks::pnpm_install_recommendation().to_string());

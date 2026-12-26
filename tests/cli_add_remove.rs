@@ -1151,3 +1151,32 @@ fn add_remote_tracking_sets_correct_upstream() {
         "tracked worktree should contain the remote branch's files"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn add_reports_partial_hook_outcomes_without_navigation() {
+    use std::os::unix::fs::PermissionsExt;
+    for script in [
+        "exit 1",
+        "git update-ref --no-deref HEAD \"$(git rev-parse HEAD)\"",
+    ] {
+        let repo = fixtures::TestRepo::new();
+        let hook = repo.path().join(".git/hooks/post-checkout");
+        std::fs::write(&hook, format!("#!/bin/sh\n{script}\n")).expect("write hook");
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("hook mode");
+        let output = wt_core()
+            .args(["add", "topic", "--json"])
+            .current_dir(repo.path())
+            .output()
+            .expect("run add");
+        assert!(!output.status.success());
+        let reply: serde_json::Value =
+            serde_json::from_slice(&output.stdout).expect("one JSON object");
+        assert_eq!(reply["reason"], "add_incomplete");
+        assert_eq!(reply["branch_exists"], true);
+        assert_eq!(reply["path_exists"], true);
+        assert_eq!(reply["safe_to_retry"], false);
+        assert!(reply.get("cd_path").is_none());
+        assert!(branch_exists(&repo.path(), "topic"));
+    }
+}
