@@ -841,6 +841,7 @@ fn prune_dry_run_inner(
     }
 
     let mut entries = Vec::new();
+    let mut preview = None;
 
     for wt in &worktrees {
         if wt.is_main
@@ -870,10 +871,16 @@ fn prune_dry_run_inner(
         let planned_branch_oid = lifecycle_lock
             .and(wt.branch.as_deref())
             .and_then(|branch| git::branch_oid(repo, &BranchName::new(branch)));
-        let planned_identity = if wt.branch.is_some() {
-            Some(git::capture_worktree_identity(repo, wt)?)
-        } else {
-            None
+        let planned_identity = match (&wt.branch, lifecycle_lock) {
+            (None, _) => None,
+            (Some(_), Some(_)) => Some(git::capture_worktree_identity(repo, wt)?),
+            (Some(_), None) => {
+                let snapshot = match &preview {
+                    Some(existing) => existing,
+                    None => preview.insert(git::PreviewRegistrations::read(repo)?),
+                };
+                Some(snapshot.verify(repo, wt)?)
+            }
         };
         entries.push(WorktreePruneEntry {
             blocker: None,
