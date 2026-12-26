@@ -146,6 +146,11 @@ pub struct JsonListResponse {
 
 #[derive(Debug, Serialize)]
 pub struct JsonWorktreeEntry {
+    pub commit_oid: String,
+    pub locked: bool,
+    pub git_prunable: bool,
+    pub missing: Option<bool>,
+    pub detached: bool,
     pub path: String,
     pub branch: Option<String>,
     pub commit: String,
@@ -210,6 +215,11 @@ impl JsonListResponse {
             .iter()
             .enumerate()
             .map(|(i, wt)| JsonWorktreeEntry {
+                commit_oid: wt.commit.clone(),
+                locked: wt.locked,
+                git_prunable: wt.git_prunable,
+                missing: wt.path.try_exists().ok().map(|exists| !exists),
+                detached: wt.branch.is_none(),
                 path: wt.path.display().to_string(),
                 branch: wt.branch.clone(),
                 commit: wt.short_commit().to_owned(),
@@ -231,26 +241,11 @@ impl JsonListResponse {
         cwd: Option<&Path>,
         stats: &[WorktreeStatsStatus],
     ) -> Self {
-        let current_idx = cwd.and_then(|cwd| find_current_worktree(worktrees, cwd));
-
-        let entries = worktrees
-            .iter()
-            .zip(stats)
-            .enumerate()
-            .map(|(i, (wt, stat))| JsonWorktreeEntry {
-                path: wt.path.display().to_string(),
-                branch: wt.branch.clone(),
-                commit: wt.short_commit().to_owned(),
-                is_main: wt.is_main,
-                is_current: current_idx == Some(i),
-                stats: Some(JsonWorktreeStats::from_status(stat)),
-            })
-            .collect();
-
-        Self {
-            ok: true,
-            worktrees: entries,
+        let mut response = Self::from_worktrees(worktrees, cwd);
+        for (entry, status) in response.worktrees.iter_mut().zip(stats) {
+            entry.stats = Some(JsonWorktreeStats::from_status(status));
         }
+        response
     }
 }
 
@@ -280,6 +275,9 @@ pub struct JsonDoctorResponse {
 
 #[derive(Debug, Serialize)]
 pub struct JsonDiagEntry {
+    pub reason: &'static str,
+    pub path: Option<String>,
+    pub next_action: Option<&'static str>,
     pub level: crate::worktree::DiagLevel,
     pub message: String,
 }
@@ -294,6 +292,9 @@ impl JsonDoctorResponse {
             diagnostics: diags
                 .iter()
                 .map(|d| JsonDiagEntry {
+                    reason: d.reason,
+                    path: d.path.as_ref().map(|p| p.display().to_string()),
+                    next_action: d.next_action,
                     level: d.level,
                     message: d.message.clone(),
                 })
