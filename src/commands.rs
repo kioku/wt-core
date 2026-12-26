@@ -339,17 +339,7 @@ fn list_stats(
     worktrees: &[domain::Worktree],
     against: Option<&str>,
 ) -> Result<Vec<WorktreeStatsStatus>> {
-    let base = match against {
-        Some(rev) => {
-            if !git::rev_exists(repo, rev) {
-                return Err(AppError::usage(format!(
-                    "base revision '{rev}' does not exist"
-                )));
-            }
-            rev.to_string()
-        }
-        None => git::resolve_mainline_readonly(repo)?,
-    };
+    let (base, reference) = git::comparison_base(repo, against)?;
 
     // Each worker runs at most one Git subprocess at a time. Disjoint output
     // chunks retain Git's listing order regardless of completion order.
@@ -371,16 +361,18 @@ fn list_stats(
             .zip(results.chunks_mut(chunk_size))
         {
             let base = &base;
+            let reference = &reference;
             scope.spawn(move || {
                 for (wt, slot) in trees.iter().zip(output) {
                     *slot = match &wt.branch {
-                        Some(branch) => git::worktree_stats(repo, base, branch).map_or_else(
-                            |_| WorktreeStatsStatus::Unavailable {
-                                base: base.clone(),
-                                reason: "git_error".to_string(),
-                            },
-                            WorktreeStatsStatus::Available,
-                        ),
+                        Some(branch) => git::worktree_stats(repo, base, reference, branch)
+                            .map_or_else(
+                                |_| WorktreeStatsStatus::Unavailable {
+                                    base: base.clone(),
+                                    reason: "git_error".to_string(),
+                                },
+                                WorktreeStatsStatus::Available,
+                            ),
                         None => WorktreeStatsStatus::Unavailable {
                             base: base.clone(),
                             reason: "no_branch".to_string(),

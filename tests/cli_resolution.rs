@@ -134,7 +134,12 @@ fn matching_tag_does_not_make_an_unmerged_checkout_prunable() {
     run_git(&["add", "new"], &checkout);
     run_git(&["commit", "-m", "unique"], &checkout);
     run_git(&["tag", "topic", "main"], &repo.path());
-    check(&repo, &["prune", "--json"]).code(5);
+    check(&repo, &["prune", "--json"])
+        .success()
+        .stdout(predicates::str::contains("\"prunable\":0"));
+    check(&repo, &["prune", "--execute", "--json"])
+        .success()
+        .stdout(predicates::str::contains("\"pruned\":[]"));
     check(
         &repo,
         &["exec", "topic", "--", "git", "symbolic-ref", "HEAD"],
@@ -185,4 +190,41 @@ fn rejects_another_registration_redirected_to_the_selected_checkout() {
     std::os::unix::fs::symlink(repo.path().join("checkout"), repo.path().join("other"))
         .expect("alias");
     refused(&repo);
+}
+
+#[test]
+fn branch_comparisons_ignore_shadowing_tags() {
+    let repo = linked();
+    fixtures::commit_file(
+        &repo.path().join("checkout"),
+        "unique",
+        "content",
+        "topic change",
+    );
+    run_git(&["tag", "topic", "refs/heads/main"], &repo.path());
+    run_git(&["tag", "main", "refs/heads/topic"], &repo.path());
+    let stats = check(&repo, &["list", "--stats", "--json"]).success();
+    let data: serde_json::Value = serde_json::from_slice(&stats.get_output().stdout).expect("list");
+    assert_eq!(data["worktrees"][1]["stats"]["commits_ahead"], 1);
+    check(&repo, &["diff", "topic", "--dry-run"])
+        .success()
+        .stdout(predicates::str::contains(
+            "refs/heads/main...refs/heads/topic",
+        ));
+    check(
+        &repo,
+        &["diff", "topic", "--against", "refs/tags/main", "--dry-run"],
+    )
+    .success()
+    .stdout(predicates::str::contains(
+        "refs/tags/main...refs/heads/topic",
+    ));
+    check(&repo, &["prune", "--json"])
+        .success()
+        .stdout(predicates::str::contains("\"prunable\":0"));
+    check(&repo, &["merge", "topic", "--inspect", "--json"])
+        .success()
+        .stdout(predicates::str::contains("not_merged"));
+    check(&repo, &["merge", "topic", "--no-cleanup"]).success();
+    assert!(repo.path().join("unique").is_file());
 }

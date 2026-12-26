@@ -147,7 +147,7 @@ fn diff_dry_run_explicit_branch_uses_mainline_three_dot_range() {
             repo_str
         )))
         .stdout(predicate::str::contains("--dir-diff"))
-        .stdout(predicate::str::contains("main...feature/diff"));
+        .stdout(predicate::str::contains("main...refs/heads/feature/diff"));
 }
 
 #[test]
@@ -175,7 +175,7 @@ fn diff_dry_run_respects_base_override_and_tool() {
         .assert()
         .success()
         .stdout(predicate::str::contains("--tool vimdiff"))
-        .stdout(predicate::str::contains("HEAD...feature/tool"));
+        .stdout(predicate::str::contains("HEAD...refs/heads/feature/tool"));
 }
 
 #[test]
