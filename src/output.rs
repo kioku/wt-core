@@ -61,6 +61,8 @@ pub struct JsonResponse {
     /// Whether the branch tracks a remote branch (only set for `add`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tracking: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reused: Option<bool>,
     /// Symlinks created during `add` (only set when config exists).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub symlinks: Option<Vec<String>>,
@@ -80,6 +82,7 @@ impl JsonResponse {
             worktree_removed: None,
             branch_deleted: None,
             tracking: None,
+            reused: None,
             symlinks: None,
         }
     }

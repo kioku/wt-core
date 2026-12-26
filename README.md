@@ -77,10 +77,19 @@ the upstream set automatically — `git pull` and `git push` work immediately
 without extra configuration.
 
 ```
-wt add feature/auth              # new branch from HEAD
+wt add feature/auth              # new branch from primary HEAD without remote tracking
 wt add feature/auth --base v1.0  # new branch from tag
 wt add bugfix/login              # tracks origin/bugfix/login if it exists
 ```
+
+From a linked checkout the default local base is still the primary checkout's
+HEAD. Pass `--base refs/heads/topic` or a commit ID to select another base.
+
+`wt add topic --reuse` creates the branch normally if absent. For an existing
+branch it requires one verified clean, unlocked checkout at the managed path.
+It never resets a checkout, replays setup or grants exclusive access. JSON
+reports `reused`. The option conflicts with `--base`. Ordinary add still
+refuses an existing branch.
 
 ### `wt go`
 

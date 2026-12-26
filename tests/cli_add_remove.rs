@@ -1180,3 +1180,64 @@ fn add_reports_partial_hook_outcomes_without_navigation() {
         assert!(branch_exists(&repo.path(), "topic"));
     }
 }
+
+#[test]
+fn reuse_requires_a_verified_clean_managed_checkout() {
+    let repo = fixtures::TestRepo::new();
+    let add = |args: &[&str]| {
+        wt_core()
+            .args(args)
+            .current_dir(repo.path())
+            .output()
+            .expect("run add")
+    };
+    let acquire = || add(&["add", "topic", "--reuse", "--json"]);
+    let created = acquire();
+    assert!(created.status.success());
+    let first: serde_json::Value = serde_json::from_slice(&created.stdout).expect("creation");
+    assert_eq!(first["reused"], false);
+    let path = std::path::PathBuf::from(first["worktree_path"].as_str().expect("path"));
+    let reused = acquire();
+    let second: serde_json::Value = serde_json::from_slice(&reused.stdout).expect("reuse");
+    assert_eq!(second["reused"], true);
+    assert_eq!(second["worktree_path"], first["worktree_path"]);
+    assert!(!add(&["add", "topic"]).status.success());
+    assert!(!add(&["add", "topic", "--reuse", "--base", "HEAD"])
+        .status
+        .success());
+    run_git(
+        &["worktree", "lock", &path.display().to_string()],
+        &repo.path(),
+    );
+    assert!(!acquire().status.success());
+    run_git(
+        &["worktree", "unlock", &path.display().to_string()],
+        &repo.path(),
+    );
+    std::fs::write(path.join("local"), "unsaved").expect("write local");
+    assert!(!acquire().status.success());
+    assert!(path.join("local").is_file());
+    std::fs::rename(&path, repo.path().join("moved")).expect("move checkout");
+    assert!(!acquire().status.success());
+    assert!(!path.exists());
+}
+
+#[test]
+fn add_from_linked_checkout_uses_primary_head_unless_base_is_explicit() {
+    let repo = fixtures::TestRepo::new();
+    run_git(&["worktree", "add", "-b", "source", "linked"], &repo.path());
+    let linked = repo.path().join("linked");
+    fixtures::commit_file(&linked, "unique", "content", "source only");
+    for (branch, explicit) in [("default-base", false), ("explicit-base", true)] {
+        let mut command = wt_core();
+        command.current_dir(&linked).args(["add", branch, "--json"]);
+        if explicit {
+            command.args(["--base", "refs/heads/source"]);
+        }
+        let result = command.assert().success();
+        let data: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).expect("response");
+        let checkout = std::path::Path::new(data["worktree_path"].as_str().expect("path"));
+        assert_eq!(checkout.join("unique").is_file(), explicit);
+    }
+}

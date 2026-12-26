@@ -131,7 +131,8 @@ export def "wt list" [
 # Create a new worktree and cd into it
 export def --env "wt add" [
     branch: string      # Branch name to create
-    --base: string      # Base revision (defaults to HEAD)
+    --base: string      # Base revision in the primary checkout
+    --reuse             # Allow a clean managed checkout
     --repo: path        # Repository path (defaults to cwd)
     --json              # Output as JSON (no cd)
 ] {
@@ -140,11 +141,13 @@ export def --env "wt add" [
     if $json {
         mut args = (build-args ["add" $branch] $repo true false)
         if $base != null { $args = ($args | append ["--base" $base]) }
+        if $reuse { $args = ($args | append "--reuse") }
         let output = (run-core $args)
         $output
     } else {
         mut args = (build-args ["add" $branch] $repo false true)
         if $base != null { $args = ($args | append ["--base" $base]) }
+        if $reuse { $args = ($args | append "--reuse") }
         let target = (^wt-core ...$args | str replace --regex '\r?\n$' '')
         cd $target
     }
