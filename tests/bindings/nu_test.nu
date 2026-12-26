@@ -12,7 +12,7 @@ def fail [msg: string] { print $"  ✗ ($msg)"; exit 1 }
 
 let work = (^mktemp -d | str trim)
 
-^git init $"($work)/repo" o+e>| ignore
+^git init -b master $"($work)/repo" o+e>| ignore
 cd $"($work)/repo"
 ^git config user.name "test"
 ^git config user.email "test@test.com"
