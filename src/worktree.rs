@@ -618,6 +618,7 @@ pub struct WorktreePruneEntry {
     /// `None` means the branch was preserved after its worktree was removed.
     pub path: Option<std::path::PathBuf>,
     pub status: IntegrationStatus,
+    pub blocker: Option<&'static str>,
     /// Marker OID captured during planning for a preserved branch. Execution
     /// rechecks it so a moved/recreated branch cannot be deleted by an old
     /// preservation request.
@@ -634,6 +635,19 @@ pub struct WorktreePruneEntry {
     /// against an explicit target, so deletion must use `-D` after that
     /// check rather than accidentally retaining a valid candidate.
     pub force_branch_delete: bool,
+}
+
+impl WorktreePruneEntry {
+    fn removal_blocker(&self, force: bool) -> Option<&'static str> {
+        git::removal_blocker(
+            self.path.as_deref()?,
+            self.planned_identity.as_ref()?,
+            force,
+        )
+    }
+    pub fn eligible(&self) -> bool {
+        matches!(self.status, IntegrationStatus::Integrated(_)) && self.blocker.is_none()
+    }
 }
 
 /// Result of a prune dry-run.
@@ -762,14 +776,25 @@ fn resolve_integration_target(
 }
 
 /// Dry-run: scan worktrees and preserved local branches without removing anything.
-pub fn prune_dry_run(repo: &RepoRoot, mainline_override: Option<&str>) -> Result<PruneDryRun> {
+pub fn prune_dry_run(
+    repo: &RepoRoot,
+    mainline_override: Option<&str>,
+    force: bool,
+) -> Result<PruneDryRun> {
     // Dry-run is strictly read-only. In particular, do not acquire the
     // mutating lifecycle lock: acquiring it would create `.git/wt-core/` and
     // its lock file in an otherwise untouched repository. A concurrent
     // mutator is represented by the journal/lock-aware status checks, while
     // execution takes the lock again before acting on this plan.
     let active_merge = active_merge_operation(repo)?;
-    prune_dry_run_inner(repo, mainline_override, false, active_merge.as_ref(), None)
+    let mut plan =
+        prune_dry_run_inner(repo, mainline_override, false, active_merge.as_ref(), None)?;
+    for entry in &mut plan.entries {
+        if matches!(entry.status, IntegrationStatus::Integrated(_)) {
+            entry.blocker = entry.removal_blocker(force);
+        }
+    }
+    Ok(plan)
 }
 
 fn prune_dry_run_inner(
@@ -842,9 +867,10 @@ fn prune_dry_run_inner(
             None => IntegrationStatus::NoBranch,
         };
 
-        let planned_branch_oid = wt
-            .branch
-            .as_deref()
+        // Only execution consumes the branch CAS token. Preview verifies
+        // the full registered HEAD below and checks removal eligibility.
+        let planned_branch_oid = lifecycle_lock
+            .and(wt.branch.as_deref())
             .and_then(|branch| git::branch_oid(repo, &BranchName::new(branch)));
         let planned_identity = if wt.branch.is_some() {
             Some(git::capture_worktree_identity(repo, wt)?)
@@ -852,6 +878,7 @@ fn prune_dry_run_inner(
             None
         };
         entries.push(WorktreePruneEntry {
+            blocker: None,
             branch: wt.branch.clone(),
             path: Some(wt.path.clone()),
             status,
@@ -878,6 +905,7 @@ fn prune_dry_run_inner(
         }
 
         entries.push(WorktreePruneEntry {
+            blocker: None,
             status: classify_integration(repo, &preserved.name, &mainline),
             branch: Some(preserved.name),
             path: None,
@@ -1042,10 +1070,11 @@ fn prune_integrated_entry(
                 acc.warnings.push(format!(
                     "failed to remove worktree for '{branch_name}': {e}"
                 ));
+                let reason = entry.removal_blocker(force).unwrap_or("removal_failed");
                 acc.skipped.push(SkippedEntry {
                     branch: Some(branch_name),
                     path: entry.path,
-                    reason: "removal_failed".to_string(),
+                    reason: reason.to_string(),
                 });
                 return;
             }

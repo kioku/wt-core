@@ -1062,3 +1062,36 @@ fn assert_branch_deleted(repo: &std::path::Path, branch: &str) {
         "branch should be deleted but found: {branches}"
     );
 }
+
+#[test]
+fn prune_reports_blockers_separately_from_integration() {
+    let repo = fixtures::TestRepo::new();
+    for branch in ["locked", "dirty"] {
+        run_git(&["worktree", "add", "-b", branch, branch], &repo.path());
+    }
+    run_git(&["worktree", "lock", "locked"], &repo.path());
+    std::fs::write(repo.path().join("dirty/new"), "new").expect("untracked");
+    let prune = |args: &[&str]| -> serde_json::Value {
+        let result = wt_core()
+            .current_dir(repo.path())
+            .args(["prune", "--json"])
+            .args(args)
+            .assert()
+            .success();
+        serde_json::from_slice(&result.get_output().stdout).expect("json")
+    };
+    let preview = prune(&[]);
+    assert_eq!(preview["prunable"], 0);
+    for entry in preview["worktrees"].as_array().expect("entries") {
+        assert_eq!(entry["status"], "integrated");
+        assert_eq!(entry["branch_will_be_deleted"], false);
+        assert_eq!(entry["blocker"], entry["branch"]);
+    }
+    let result = prune(&["--execute"]);
+    assert_eq!(result["skipped"].as_array().expect("skipped").len(), 2);
+    for entry in result["skipped"].as_array().expect("entries") {
+        assert_eq!(entry["reason"], entry["branch"]);
+    }
+    assert!(repo.path().join("dirty/new").exists());
+    assert!(repo.path().join("locked/.git").exists());
+}

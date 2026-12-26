@@ -331,6 +331,8 @@ pub struct JsonPruneDryRunEntry {
     pub worktree_present: bool,
     /// Whether executing this entry would delete the local branch.
     pub branch_will_be_deleted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocker: Option<&'static str>,
 }
 
 /// JSON response for prune execute.

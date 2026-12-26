@@ -1776,6 +1776,37 @@ fn verify_checkout(
     Ok(identity)
 }
 
+/// Check the ordinary removal policy without refreshing the index on disk.
+pub fn removal_blocker(
+    path: &Path,
+    identity: &WorktreeIdentity,
+    force: bool,
+) -> Option<&'static str> {
+    match fs::symlink_metadata(identity.admin_dir().join("locked")) {
+        Ok(_) => return Some("locked"),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return Some("status_unknown"),
+    }
+    if force {
+        return None;
+    }
+    match git(
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=normal",
+            "--ignore-submodules=none",
+        ],
+        path,
+    ) {
+        Ok(status) if status.is_empty() => None,
+        Ok(_) => Some("dirty"),
+        Err(_) => Some("status_unknown"),
+    }
+}
+
 /// Return whether Git left unmerged index entries in a worktree.
 ///
 /// A failed hook can leave `MERGE_HEAD` and a staged merge without any

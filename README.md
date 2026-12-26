@@ -451,8 +451,11 @@ needed: `worktree_removed` and `branch_deleted` explicitly report each action.
 The merge `--print-paths` protocol remains six lines; `--print-paths-v2` adds
 `destination_path` as line seven for linked-worktree destinations.
 
-Prune dry-runs report `worktree_present` and `branch_will_be_deleted`; execute
-results report `worktree_removed` and `branch_deleted`. A preserved branch has a
+Prune previews separate integration from removal eligibility. An integrated
+checkout with a `blocker` of `locked`, `dirty` or `status_unknown` is excluded
+from `prunable` and has `branch_will_be_deleted` set to false. Check
+`worktree_present` to distinguish a checkout from a preserved branch.
+Execution rechecks candidates. Inspect `skipped` for reasons. Results report `worktree_removed` and `branch_deleted`. A preserved branch has a
 null prune `path` because no worktree remains. For commands other than `exec`,
 `--json` emits one compact JSON object on stdout. `exec --json` emits only its
 first resolution line as JSON on stderr; post-metadata stderr may contain

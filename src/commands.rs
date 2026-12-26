@@ -1869,7 +1869,7 @@ fn cmd_prune(
     if execute {
         cmd_prune_execute(&repo, mainline, force, fmt)
     } else {
-        cmd_prune_dry_run(&repo, mainline, fmt)
+        cmd_prune_dry_run(&repo, mainline, force, fmt)
     }
 }
 
@@ -1888,6 +1888,13 @@ fn format_prune_entry(entry: &worktree::WorktreePruneEntry) -> (String, Option<S
 }
 
 fn print_prune_entry_human(entry: &worktree::WorktreePruneEntry) {
+    if let Some(reason) = entry.blocker {
+        println!(
+            "  - {:<20} integrated, blocked ({reason})",
+            entry.branch.as_deref().unwrap_or("(unknown)")
+        );
+        return;
+    }
     let location = if entry.path.is_some() {
         ""
     } else {
@@ -1917,6 +1924,7 @@ fn print_prune_dry_run_summary(entries: &[worktree::WorktreePruneEntry], prunabl
     let has_branch_only = entries.iter().any(|entry| entry.path.is_none());
     match (entries.is_empty(), prunable, has_branch_only) {
         (true, _, _) => println!("\nNo worktrees to prune."),
+        (false,0,_) if entries.iter().any(|e|e.blocker.is_some()) => println!("\nNo integrated entries are eligible for removal."),
         (false, 0, true) => println!("\nNo integrated worktrees or branches found."),
         (false, 0, false) => println!("\nNo integrated worktrees found."),
         (false, _, _) => println!(
@@ -1930,15 +1938,12 @@ fn print_prune_dry_run_summary(entries: &[worktree::WorktreePruneEntry], prunabl
 fn cmd_prune_dry_run(
     repo: &domain::RepoRoot,
     mainline: Option<&str>,
+    force: bool,
     fmt: PruneFormat,
 ) -> Result<()> {
-    let result = worktree::prune_dry_run(repo, mainline)?;
+    let result = worktree::prune_dry_run(repo, mainline, force)?;
 
-    let prunable = result
-        .entries
-        .iter()
-        .filter(|e| matches!(e.status, worktree::IntegrationStatus::Integrated(_)))
-        .count();
+    let prunable = result.entries.iter().filter(|e| e.eligible()).count();
 
     match fmt {
         PruneFormat::Json => {
@@ -1953,10 +1958,8 @@ fn cmd_prune_dry_run(
                         method,
                         path: e.path.as_ref().map(|p| p.display().to_string()),
                         worktree_present: e.path.is_some(),
-                        branch_will_be_deleted: matches!(
-                            &e.status,
-                            worktree::IntegrationStatus::Integrated(_)
-                        ),
+                        branch_will_be_deleted: e.eligible(),
+                        blocker: e.blocker,
                     }
                 })
                 .collect();
@@ -2041,6 +2044,9 @@ fn cmd_prune_execute(
                 let reason = match entry.reason.as_str() {
                     "not_integrated" => "not integrated",
                     "no_branch" => "no branch",
+                    "locked" => "worktree locked",
+                    "dirty" => "worktree has changes",
+                    "status_unknown" => "cannot verify worktree status",
                     "removal_failed" => "removal failed",
                     "stale_marker" => "stale preservation marker",
                     other => other,
