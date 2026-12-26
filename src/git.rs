@@ -977,7 +977,7 @@ pub fn local_branch_for_remote(repo: &RepoRoot, remote_revision: &str) -> Option
 
 /// Resolve `HEAD` to its checked-out local branch when it is symbolic.
 pub fn current_branch(repo: &RepoRoot) -> Option<String> {
-    current_branch_at_path(repo.as_ref())
+    checked_branch(repo.as_ref(), RefCheck::Navigation)
 }
 
 pub fn current_branch_at_path(path: &Path) -> Option<String> {
