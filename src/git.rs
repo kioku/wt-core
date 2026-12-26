@@ -216,6 +216,12 @@ pub fn list_worktrees_readonly(repo: &RepoRoot) -> Result<Vec<Worktree>> {
     Ok(entries)
 }
 
+/// Read-only consumers share a single pass over external registrations.
+/// Operations that use a checkout still verify the selected entry separately.
+pub fn registration_snapshot(repo: &RepoRoot) -> Result<Vec<Worktree>> {
+    navigation_entries(repo, false)
+}
+
 /// Check reciprocal links in one pass. A directory can exist but contain
 /// a different checkout. Missing ordinary paths remain doctor diagnostics.
 pub fn navigation_entries(repo: &RepoRoot, doctor: bool) -> Result<Vec<Worktree>> {
@@ -229,8 +235,7 @@ pub fn navigation_entries(repo: &RepoRoot, doctor: bool) -> Result<Vec<Worktree>
         .iter()
         .filter(|w| {
             !w.is_main
-                && w.path.is_dir()
-                && (doctor
+                && ((doctor && w.path.is_dir())
                     || layout
                         .as_ref()
                         .is_some_and(|l| w.path.parent() == Some(l.dir())))
