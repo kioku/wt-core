@@ -171,3 +171,9 @@ mod tests {
         assert_ne!(hash8("hello"), hash8("world"));
     }
 }
+
+impl Worktree {
+    pub fn short_commit(&self) -> &str {
+        self.commit.get(..7).unwrap_or(&self.commit)
+    }
+}

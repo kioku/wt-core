@@ -216,6 +216,94 @@ pub fn list_worktrees_readonly(repo: &RepoRoot) -> Result<Vec<Worktree>> {
     Ok(entries)
 }
 
+/// Check reciprocal links in one pass. A directory can exist but contain
+/// a different checkout. Missing ordinary paths remain doctor diagnostics.
+pub fn navigation_entries(repo: &RepoRoot, doctor: bool) -> Result<Vec<Worktree>> {
+    let raw = git(&["worktree", "list", "--porcelain", "-z"], repo.as_ref())?;
+    let mut entries = parse_worktree_porcelain(&raw, repo)?;
+    let layout = Layout::read(repo)?;
+    if let Some(layout) = &layout {
+        layout.resolve(&mut entries)?;
+    }
+    let mut linked = entries
+        .iter()
+        .filter(|w| {
+            !w.is_main
+                && w.path.is_dir()
+                && (doctor
+                    || layout
+                        .as_ref()
+                        .is_some_and(|l| w.path.parent() == Some(l.dir())))
+        })
+        .peekable();
+    if linked.peek().is_none() {
+        return Ok(entries);
+    }
+    let common = canonical_git_path(repo.as_ref(), "--git-common-dir")?;
+    let index = registration_index(&common)?;
+    for entry in linked {
+        let file = entry.path.join(".git");
+        let invalid = || {
+            AppError::conflict(format!(
+                "checkout '{}' does not match its Git registration; inspect the worktree and its admin link",
+                entry.path.display()
+            ))
+        };
+        let Some([admin]) = index
+            .get(&file.canonicalize().map_err(|_| invalid())?)
+            .map(Vec::as_slice)
+        else {
+            return Err(invalid());
+        };
+        if !matches_registration(entry, admin, &common, layout.as_ref())? {
+            return Err(invalid());
+        }
+    }
+    Ok(entries)
+}
+
+fn matches_registration(
+    entry: &Worktree,
+    admin: &Path,
+    common: &Path,
+    layout: Option<&Layout>,
+) -> Result<bool> {
+    let file = entry.path.join(".git");
+    if has_symlink_component(&file)
+        || !file.is_file()
+        || admin.parent() != Some(common.join("worktrees").as_path())
+    {
+        return Ok(false);
+    }
+    let read = |p: &Path| {
+        fs::read_to_string(p).map_err(|_| {
+            AppError::conflict(format!("cannot verify Git metadata '{}'", p.display()))
+        })
+    };
+    let link = read(&file)?;
+    let Some(value) = link.strip_prefix("gitdir:") else {
+        return Ok(false);
+    };
+    let dest = resolve_admin_link(&entry.path, value.trim());
+    if has_symlink_component(&dest) || dest.canonicalize().ok().as_deref() != Some(admin) {
+        return Ok(false);
+    }
+    let back = resolve_admin_link(admin, read(&admin.join("gitdir"))?.trim());
+    if let Some(layout) = layout {
+        layout.identity(&entry.path, &back, admin)?;
+    }
+    let owner = resolve_admin_link(admin, read(&admin.join("commondir"))?.trim());
+    let head = read(&admin.join("HEAD"))?;
+    Ok(owner.canonicalize().ok().as_deref() == Some(common)
+        && back
+            .canonicalize()
+            .is_ok_and(|p| file.canonicalize().is_ok_and(|f| f == p))
+        && match &entry.branch {
+            Some(b) => head.trim() == format!("ref: refs/heads/{b}"),
+            None => head.trim() == entry.commit,
+        })
+}
+
 /// Prune stale Git worktree metadata while retaining the lifecycle child lease.
 /// Callers must already own the repository lifecycle lock before invoking this
 /// mutating operation.
@@ -269,7 +357,7 @@ fn apply_porcelain_line(
         return;
     }
     if let Some(h) = line.strip_prefix("HEAD ") {
-        *commit = h[..7.min(h.len())].to_string();
+        *commit = h.to_string();
         return;
     }
     if let Some(b) = line.strip_prefix("branch ") {
@@ -1319,13 +1407,6 @@ fn resolve_admin_link(admin_dir: &Path, link: &str) -> PathBuf {
 
 /// Find the one main-repository admin entry registered for `worktree`.
 fn registered_worktree_admin(common_dir: &Path, worktree: &Path) -> Result<PathBuf> {
-    let admin_root = common_dir.join("worktrees");
-    let canonical_admin_root = admin_root.canonicalize().map_err(|error| {
-        AppError::conflict(format!(
-            "cannot canonicalize Git worktree admin directory '{}': {error}",
-            admin_root.display()
-        ))
-    })?;
     let worktree_git = worktree.join(".git").canonicalize().map_err(|error| {
         AppError::conflict(format!(
             "cannot canonicalize worktree Git link '{}': {error}",
@@ -1333,7 +1414,35 @@ fn registered_worktree_admin(common_dir: &Path, worktree: &Path) -> Result<PathB
         ))
     })?;
 
-    let mut matches = Vec::new();
+    let index = registration_index(common_dir)?;
+    match index
+        .get(&worktree_git)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+    {
+        [admin] => Ok(admin.clone()),
+        [] => Err(AppError::conflict(format!(
+            "worktree '{}' has no matching main-repository admin entry",
+            worktree.display()
+        ))),
+        _ => Err(AppError::conflict(format!(
+            "worktree '{}' has multiple matching main-repository admin entries",
+            worktree.display()
+        ))),
+    }
+}
+
+fn registration_index(
+    common_dir: &Path,
+) -> Result<std::collections::HashMap<PathBuf, Vec<PathBuf>>> {
+    let admin_root = common_dir.join("worktrees");
+    let canonical_admin_root = admin_root.canonicalize().map_err(|error| {
+        AppError::conflict(format!(
+            "cannot canonicalize Git worktree admin directory '{}': {error}",
+            admin_root.display()
+        ))
+    })?;
+    let mut index = std::collections::HashMap::new();
     for entry in fs::read_dir(&canonical_admin_root).map_err(|error| {
         AppError::conflict(format!(
             "cannot inspect Git worktree admin directory '{}': {error}",
@@ -1365,22 +1474,12 @@ fn registered_worktree_admin(common_dir: &Path, worktree: &Path) -> Result<PathB
         let Ok(target) = target.canonicalize() else {
             continue;
         };
-        if target == worktree_git {
-            matches.push(canonical_admin);
-        }
+        index
+            .entry(target)
+            .or_insert_with(Vec::new)
+            .push(canonical_admin);
     }
-
-    match matches.as_slice() {
-        [admin] => Ok(admin.clone()),
-        [] => Err(AppError::conflict(format!(
-            "worktree '{}' has no matching main-repository admin entry",
-            worktree.display()
-        ))),
-        _ => Err(AppError::conflict(format!(
-            "worktree '{}' has multiple matching main-repository admin entries",
-            worktree.display()
-        ))),
-    }
+    Ok(index)
 }
 
 /// Stable registration identity for a worktree.
@@ -1425,6 +1524,36 @@ impl WorktreeIdentity {
 /// the per-worktree admin linkage. This prevents an unrelated, nested, or
 /// symlink-aliased repository from receiving a merge or cleanup operation.
 pub fn capture_worktree_identity(repo: &RepoRoot, worktree: &Worktree) -> Result<WorktreeIdentity> {
+    verify_checkout(repo, worktree, RefCheck::Lifecycle)
+}
+
+pub fn verify_navigation(repo: &RepoRoot, worktree: &Worktree) -> Result<()> {
+    verify_checkout(repo, worktree, RefCheck::Navigation).map(|_| ())
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum RefCheck {
+    Navigation,
+    Lifecycle,
+}
+
+// Navigation compares a fully qualified symbolic ref. Lifecycle callers also
+// consume short revisions, so keep rejecting ambiguous names there.
+fn checked_branch(path: &Path, mode: RefCheck) -> Option<String> {
+    match mode {
+        RefCheck::Navigation => git(&["symbolic-ref", "--quiet", "HEAD"], path)
+            .ok()?
+            .strip_prefix("refs/heads/")
+            .map(str::to_owned),
+        RefCheck::Lifecycle => git(&["symbolic-ref", "--quiet", "--short", "HEAD"], path).ok(),
+    }
+}
+
+fn verify_checkout(
+    repo: &RepoRoot,
+    worktree: &Worktree,
+    mode: RefCheck,
+) -> Result<WorktreeIdentity> {
     let path = &worktree.path;
     if has_symlink_component(path) {
         return Err(AppError::conflict(format!(
@@ -1608,8 +1737,9 @@ pub fn capture_worktree_identity(repo: &RepoRoot, worktree: &Worktree) -> Result
                 .trim()
                 .strip_prefix("ref: refs/heads/")
                 .map(str::to_string);
-            let actual_branch = git(&["symbolic-ref", "--quiet", "--short", "HEAD"], path).ok();
-            if admin_branch != worktree.branch || actual_branch != worktree.branch {
+            if admin_branch != worktree.branch
+                || (mode == RefCheck::Lifecycle && checked_branch(path, mode) != worktree.branch)
+            {
                 return Err(AppError::conflict(format!(
                     "worktree branch metadata does not match registered branch '{}'",
                     worktree.branch.as_deref().unwrap_or("(detached)")
@@ -1622,7 +1752,7 @@ pub fn capture_worktree_identity(repo: &RepoRoot, worktree: &Worktree) -> Result
         }
     };
 
-    let actual_branch = git(&["symbolic-ref", "--quiet", "--short", "HEAD"], path).ok();
+    let actual_branch = checked_branch(path, mode);
     if actual_branch != worktree.branch {
         return Err(AppError::conflict(format!(
             "worktree branch '{}' does not match the registered branch '{}'",
@@ -1631,7 +1761,7 @@ pub fn capture_worktree_identity(repo: &RepoRoot, worktree: &Worktree) -> Result
         )));
     }
     let actual_head = git(&["rev-parse", "--verify", "HEAD"], path)?;
-    if !worktree.commit.is_empty() && !actual_head.starts_with(&worktree.commit) {
+    if !worktree.commit.is_empty() && actual_head != worktree.commit {
         return Err(AppError::conflict(format!(
             "worktree HEAD '{}' does not match registered HEAD '{}'",
             actual_head, worktree.commit
@@ -2270,7 +2400,7 @@ branch refs/heads/feat-x
 
         assert!(result[0].is_main, "first entry is always the main worktree");
         assert_eq!(result[0].branch.as_deref(), Some("main"));
-        assert_eq!(result[0].commit, "abc1234");
+        assert_eq!(result[0].commit, "abc1234567890");
 
         assert!(!result[1].is_main);
         assert_eq!(result[1].branch.as_deref(), Some("feat-x"));
@@ -2327,12 +2457,12 @@ branch refs/heads/other
         assert_eq!(result.len(), 3);
         assert_eq!(result[0].path, PathBuf::from("/repo"));
         assert_eq!(result[0].branch.as_deref(), Some("main"));
-        assert_eq!(result[0].commit, "abc1234");
+        assert_eq!(result[0].commit, "abc1234567890");
         assert!(result[0].is_main);
 
         assert_eq!(result[1].path, PathBuf::from("/repo/.worktrees/feat"));
         assert_eq!(result[1].branch.as_deref(), Some("feat"));
-        assert_eq!(result[1].commit, "def4567");
+        assert_eq!(result[1].commit, "def4567890abc");
         assert!(!result[1].is_main);
 
         assert_eq!(result[2].path, PathBuf::from("/repo/.worktrees/other"));
