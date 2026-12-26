@@ -365,3 +365,50 @@ fn list_human_shows_here_marker_on_current_worktree() {
         .success()
         .stdout(predicate::str::contains("← here"));
 }
+
+#[test]
+fn separate_metadata_never_selects_the_enclosing_repository() {
+    let outer = fixtures::TestRepo::new();
+    add_worktree(&outer.path().display().to_string(), "outer-only");
+    fixtures::run_git(
+        &["init", "--separate-git-dir=metadata", "inner"],
+        &outer.path(),
+    );
+    for command in [
+        vec!["list", "--json"],
+        vec!["go", "outer-only", "--json"],
+        vec!["add", "new", "--json"],
+    ] {
+        wt_core()
+            .args(command)
+            .current_dir(outer.path().join("inner"))
+            .assert()
+            .code(3)
+            .stdout(predicate::str::contains("separate Git directory"));
+    }
+    assert!(!outer.path().join(".git/refs/heads/new").exists());
+}
+
+#[test]
+fn submodule_never_selects_a_superproject_worktree() {
+    let outer = fixtures::TestRepo::new();
+    let child = fixtures::TestRepo::new();
+    add_worktree(&outer.path().display().to_string(), "outer-only");
+    fixtures::run_git(
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            &child.path().display().to_string(),
+            "child",
+        ],
+        &outer.path(),
+    );
+    wt_core()
+        .args(["go", "outer-only", "--json"])
+        .current_dir(outer.path().join("child"))
+        .assert()
+        .code(3)
+        .stdout(predicate::str::contains("separate Git directory"));
+}

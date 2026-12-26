@@ -185,6 +185,13 @@ pub fn repo_root(start: &Path) -> Result<RepoRoot> {
     }
     let common = common.trim_end_matches(['\r', '\n']);
     let path = dunce::canonicalize(common).map_err(|_| invalid())?;
+    // Submodules and separate Git directories can store metadata inside
+    // another repository. Running Git from its parent could select that repository.
+    if path.file_name() != Some(std::ffi::OsStr::new(".git")) {
+        return Err(AppError::not_a_repo(
+            "cannot infer the main worktree from a separate Git directory or submodule".to_string(),
+        ));
+    }
     path.parent()
         .map(|root| RepoRoot(root.to_owned()))
         .ok_or_else(invalid)
