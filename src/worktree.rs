@@ -218,6 +218,11 @@ fn base_difftool_command(path: &std::path::Path, tool: Option<&str>) -> Vec<Stri
     command
 }
 
+fn worktrees_dir(repo: &RepoRoot) -> Result<PathBuf> {
+    Ok(crate::external::Layout::read(repo)?
+        .map_or_else(|| repo.worktrees_dir(), |layout| layout.dir().to_owned()))
+}
+
 /// Create a new worktree for the given branch.
 ///
 /// When `base` is `None` and the branch does not exist locally but does
@@ -240,9 +245,14 @@ pub fn add(repo: &RepoRoot, branch: &BranchName, base: Option<&str>) -> Result<A
         return Err(AppError::git(format!("revision '{rev}' not found")));
     }
 
-    let wt_dir = repo.worktrees_dir().join(branch.to_dir_name());
+    let lifecycle_lock = acquire_merge_lifecycle_lock(repo)?;
+    let layout = crate::external::Layout::read(repo)?;
+    let wt_dir = layout
+        .as_ref()
+        .map_or_else(|| repo.worktrees_dir(), |l| l.dir().to_owned())
+        .join(branch.to_dir_name());
 
-    if wt_dir.exists() {
+    if wt_dir.try_exists().unwrap_or(true) || wt_dir.is_symlink() {
         return Err(AppError::conflict(format!(
             "worktree directory already exists: {}",
             wt_dir.display()
@@ -260,7 +270,6 @@ pub fn add(repo: &RepoRoot, branch: &BranchName, base: Option<&str>) -> Result<A
         None
     };
 
-    let lifecycle_lock = acquire_merge_lifecycle_lock(repo)?;
     git::add_worktree(
         repo,
         &wt_dir,
@@ -274,6 +283,14 @@ pub fn add(repo: &RepoRoot, branch: &BranchName, base: Option<&str>) -> Result<A
         git::set_upstream(repo, branch, &lifecycle_lock)?;
     }
 
+    // Checkout hooks run before we write project links or return a cd path.
+    if layout != crate::external::Layout::read(repo)?
+        || (layout.is_some() && go(repo, branch)?.worktree_path != wt_dir)
+    {
+        return Err(AppError::conflict(
+            "external worktree changed during checkout",
+        ));
+    }
     let symlink_report = symlinks::apply_symlinks(repo, &wt_dir);
     let setup_recommendation = symlinks::is_pnpm_workspace(repo)
         .then(|| symlinks::pnpm_install_recommendation().to_string());
@@ -1169,7 +1186,7 @@ pub fn doctor(repo: &RepoRoot) -> Result<Vec<Diagnostic>> {
     // Always inspect registrations, including worktrees outside .worktrees.
     let worktrees = git::list_worktrees_readonly(repo)?;
     let managed_paths: Vec<_> = worktrees.iter().map(|wt| &wt.path).collect();
-    let wt_dir = repo.worktrees_dir();
+    let wt_dir = worktrees_dir(repo)?;
     match std::fs::read_dir(&wt_dir) {
         Ok(entries) => {
             for entry in entries {
@@ -2307,6 +2324,22 @@ fn validate_worktree_cleanup_plan(
             "branch '{}' changed before {role}; refusing to use the newer branch tip: {error}",
             branch
         )));
+    }
+    // The ref transaction can run hooks after our last filesystem check.
+    if !matches!(
+        planned_identity,
+        git::WorktreeIdentity::Linked {
+            external: Some(_),
+            ..
+        }
+    ) {
+        return Ok(());
+    }
+    validate_operation_worktree(repo, planned_worktree, role, planned_identity)?;
+    if git::head_commit(&planned_worktree.path)? != planned_branch_oid {
+        return Err(AppError::conflict(
+            "external worktree HEAD changed during ref verification",
+        ));
     }
     Ok(())
 }

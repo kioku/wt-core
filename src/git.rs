@@ -7,6 +7,7 @@ use std::process::Stdio;
 
 use crate::domain::{BranchName, RepoRoot, Worktree, WorktreeStats};
 use crate::error::{AppError, Result};
+use crate::external::{DirectoryIdentity, Layout};
 use crate::operation_state;
 
 /// Environment variables that can leak from parent git processes (e.g. hooks)
@@ -198,7 +199,17 @@ pub fn list_worktrees(repo: &RepoRoot) -> Result<Vec<Worktree>> {
 /// changes repository state, including stale-worktree administrative files.
 pub fn list_worktrees_readonly(repo: &RepoRoot) -> Result<Vec<Worktree>> {
     let raw = git(&["worktree", "list", "--porcelain"], repo.as_ref())?;
-    parse_worktree_porcelain(&raw, repo)
+    let mut entries = parse_worktree_porcelain(&raw, repo)?;
+    if let Some(layout) = Layout::read(repo)? {
+        layout.resolve(&mut entries)?;
+        for entry in entries
+            .iter()
+            .filter(|wt| wt.path.parent() == Some(layout.dir()))
+        {
+            capture_worktree_identity(repo, entry)?;
+        }
+    }
+    Ok(entries)
 }
 
 /// Prune stale Git worktree metadata while retaining the lifecycle child lease.
@@ -208,6 +219,10 @@ pub fn prune_worktree_metadata_with_lifecycle_lock(
     repo: &RepoRoot,
     lifecycle_lock: &operation_state::MergeLifecycleLock,
 ) -> Result<()> {
+    // A missing external directory is not evidence that a checkout was retired.
+    if Layout::read(repo)?.is_some() {
+        return Ok(());
+    }
     git_with_lifecycle_lock(&["worktree", "prune"], repo.as_ref(), lifecycle_lock).map(|_| ())
 }
 
@@ -1373,14 +1388,20 @@ fn registered_worktree_admin(common_dir: &Path, worktree: &Path) -> Result<PathB
 /// replacement worktree registered during a hook.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WorktreeIdentity {
-    Main { admin_dir: PathBuf },
-    Linked { admin_dir: PathBuf },
+    Main {
+        admin_dir: PathBuf,
+    },
+    Linked {
+        admin_dir: PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        external: Option<DirectoryIdentity>,
+    },
 }
 
 impl WorktreeIdentity {
     pub fn admin_dir(&self) -> &Path {
         match self {
-            Self::Main { admin_dir } | Self::Linked { admin_dir } => admin_dir,
+            Self::Main { admin_dir } | Self::Linked { admin_dir, .. } => admin_dir,
         }
     }
 
@@ -1514,14 +1535,23 @@ pub fn capture_worktree_identity(repo: &RepoRoot, worktree: &Worktree) -> Result
                     admin_dir.join("gitdir").display()
                 ))
             })?;
-            let registered_path = resolve_admin_link(&admin_dir, admin_link.trim())
-                .canonicalize()
-                .map_err(|error| {
-                    AppError::conflict(format!(
-                        "cannot canonicalize worktree admin link '{}': {error}",
-                        admin_link.trim()
-                    ))
-                })?;
+            let registration = resolve_admin_link(&admin_dir, admin_link.trim());
+            let external = Layout::read(repo)?
+                .map(|layout| layout.identity(path, &registration, &admin_dir))
+                .transpose()?
+                .flatten();
+            if external.is_some()
+                && (has_symlink_component(&resolve_admin_link(path, link))
+                    || admin_dir.parent() != Some(common_dir.join("worktrees").as_path()))
+            {
+                return Err(AppError::conflict("external Git admin link is redirected"));
+            }
+            let registered_path = registration.canonicalize().map_err(|error| {
+                AppError::conflict(format!(
+                    "cannot canonicalize worktree admin link '{}': {error}",
+                    admin_link.trim()
+                ))
+            })?;
             if registered_path
                 != worktree_git_file.canonicalize().map_err(|error| {
                     AppError::conflict(format!(
@@ -1581,7 +1611,10 @@ pub fn capture_worktree_identity(repo: &RepoRoot, worktree: &Worktree) -> Result
                     worktree.branch.as_deref().unwrap_or("(detached)")
                 )));
             }
-            WorktreeIdentity::Linked { admin_dir }
+            WorktreeIdentity::Linked {
+                admin_dir,
+                external,
+            }
         }
     };
 
