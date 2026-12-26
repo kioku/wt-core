@@ -286,6 +286,7 @@ export def --env "wt merge" [
     --status         # Show the managed conflicted-merge operation
     --continue      # Continue after resolving conflicts
     --abort          # Abort and restore the managed merge
+    --finish: string # Retire a verified published journal
     --push           # Push mainline to origin after merge
     --no-cleanup     # Keep worktree and branch after merge
     --repo: path     # Repository path (defaults to cwd)
@@ -300,10 +301,11 @@ export def --env "wt merge" [
     if $status { $args = ($args | append "--status") }
     if $continue { $args = ($args | append "--continue") }
     if $abort { $args = ($args | append "--abort") }
+    if $finish != null { $args = ($args | append ["--finish" $finish]) }
     if $push { $args = ($args | append "--push") }
     if $no_cleanup { $args = ($args | append "--no-cleanup") }
 
-    if $status or $abort {
+    if $status or $abort or $finish != null {
         # Status and abort do not remove a worktree. Keep stdout JSON-native
         # when requested and preserve the core exit status.
         let full_args = (build-args $args $repo $json false)
