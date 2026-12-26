@@ -650,7 +650,22 @@ fn cmd_add(
     fmt: NavigationFormat,
 ) -> Result<()> {
     let repo = resolve_repo(repo)?;
-    let result = worktree::add(&repo, branch, base)?;
+    let result = match worktree::add(&repo, branch, base) {
+        Ok(result) => result,
+        Err(failure) => {
+            if let (NavigationFormat::Json, Some(path)) = (fmt, failure.attempted_path) {
+                print_json(&serde_json::json!({
+                    "ok": false, "reason": "add_incomplete",
+                    "exit_code": failure.error.code as u8, "message": failure.error.message,
+                    "branch": branch.as_str(), "attempted_path": path.display().to_string(),
+                    "branch_exists": git::branch_oid(&repo, branch).map(|_| true),
+                    "path_exists": path.try_exists().ok(), "safe_to_retry": false,
+                    "next_action": "inspect_worktree"
+                }))?;
+            }
+            return Err(failure.error);
+        }
+    };
 
     let path_str = result.worktree_path.display().to_string();
     let root_str = result.repo_root.display().to_string();
