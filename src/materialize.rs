@@ -632,15 +632,45 @@ fn has_supported_scheme(url: &str) -> bool {
 }
 
 fn has_credential_userinfo(url: &str) -> bool {
-    let Some((_, rest)) = url.split_once("://") else {
+    let Some((scheme, rest)) = url.split_once("://") else {
         return false;
     };
-    let authority = rest
-        .split(['/', '?', '#'])
-        .next()
-        .map(str::to_string)
-        .unwrap_or_default();
-    !authority.is_empty() && authority.contains('@')
+    // Git decodes escapes before handing SSH its login. Do not let an
+    // encoded delimiter or a query-like prefix hide userinfo.
+    let authority = rest.split('/').next().unwrap_or_default();
+    if authority.contains('%') {
+        return true;
+    }
+    let Some((login, address)) = authority.split_once('@') else {
+        return false;
+    };
+    scheme != "ssh"
+        || login.is_empty()
+        || login.starts_with('-')
+        || !login
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        || !valid_ssh_address(address)
+}
+
+fn valid_ssh_address(address: &str) -> bool {
+    if address.parse::<std::net::SocketAddrV6>().is_ok() {
+        return true;
+    }
+    if let Some(ip) = address.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return ip.parse::<std::net::Ipv6Addr>().is_ok();
+    }
+    let (host, port) = address
+        .split_once(':')
+        .map_or((address, None), |(h, p)| (h, Some(p)));
+    !host.is_empty()
+        && !host.starts_with('-')
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        && port.is_none_or(|p| {
+            p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n != 0)
+        })
 }
 
 fn has_credential_query(url: &str) -> bool {

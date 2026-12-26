@@ -343,6 +343,11 @@ to both transfers, preserving unreachable objects as well as the requested commi
 Failures clean up staging without deleting existing destination contents; an in-place failure
 can leave partial Git output in an existing destination.
 
+SSH remotes can specify a login and port, for example
+`ssh://git@example.invalid:2223/owner/repo.git`. Use a simple login made of
+letters, digits, dots, underscores or hyphens without a leading hyphen.
+Inline passwords, encoded authorities and HTTP userinfo are rejected.
+
 ```
 wt materialize \
   --repo-slug owner/repo \
