@@ -1242,12 +1242,21 @@ fn resolve_diff_worktree(
     repo: &domain::RepoRoot,
     branch: Option<BranchName>,
 ) -> Result<domain::Worktree> {
-    let worktrees = git::list_worktrees_readonly(repo)?;
+    let (worktrees, layout) = git::navigation_entries(repo, false)?;
+    let selected = select_diff_worktree(&worktrees, branch)?;
+    git::verify_navigation(repo, &selected, layout.as_ref(), &worktrees)?;
+    Ok(selected)
+}
 
+fn select_diff_worktree(
+    worktrees: &[domain::Worktree],
+    branch: Option<BranchName>,
+) -> Result<domain::Worktree> {
     if let Some(branch) = branch {
         return worktrees
-            .into_iter()
+            .iter()
             .find(|wt| !wt.is_main && wt.branch.as_deref() == Some(branch.as_str()))
+            .cloned()
             .ok_or_else(|| {
                 AppError::usage(format!(
                     "branch '{}' has no associated worktree",
@@ -1283,7 +1292,7 @@ fn resolve_diff_worktree(
 }
 
 fn resolve_diff_branch(repo: &domain::RepoRoot) -> Result<BranchName> {
-    let worktrees = git::list_worktrees_readonly(repo)?;
+    let worktrees = git::registration_snapshot(repo)?;
     let candidates: Vec<_> = worktrees.iter().filter(|wt| !wt.is_main).collect();
 
     if candidates.is_empty() {

@@ -120,7 +120,7 @@ pub fn diff(
     tool: Option<&str>,
     dry_run: bool,
 ) -> Result<DiffResult> {
-    let worktrees = git::list_worktrees_readonly(repo)?;
+    let worktrees = git::registration_snapshot(repo)?;
     let has_worktree = worktrees
         .iter()
         .any(|wt| !wt.is_main && wt.branch.as_deref() == Some(branch.as_str()));
