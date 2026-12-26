@@ -1,0 +1,145 @@
+mod fixtures;
+use assert_cmd::Command;
+use fixtures::{run_git, TestRepo};
+use std::fs;
+
+fn check(repo: &TestRepo, args: &[&str]) -> assert_cmd::assert::Assert {
+    Command::new(assert_cmd::cargo_bin!("wt-core"))
+        .current_dir(repo.path())
+        .args(args)
+        .assert()
+}
+
+fn linked() -> TestRepo {
+    let repo = TestRepo::new();
+    run_git(
+        &["worktree", "add", "-b", "topic", "checkout"],
+        &repo.path(),
+    );
+    repo
+}
+
+fn refused(repo: &TestRepo) {
+    check(repo, &["doctor", "--json"]).code(5);
+    check(repo, &["go", "topic", "--print-cd-path"])
+        .code(5)
+        .stdout("");
+    check(
+        repo,
+        &[
+            "exec",
+            "topic",
+            "--json",
+            "--",
+            "git",
+            "branch",
+            "unexpected",
+        ],
+    )
+    .code(5)
+    .stderr(predicates::str::contains("exec_resolved").not());
+    assert!(!repo.path().join(".git/refs/heads/unexpected").exists());
+}
+
+use predicates::prelude::*;
+
+#[test]
+fn rejects_independent_repository_at_registered_path() {
+    let repo = linked();
+    let path = repo.path().join("checkout");
+    fs::rename(&path, repo.path().join("saved")).expect("save original");
+    run_git(&["init", "-b", "topic", "checkout"], &repo.path());
+    refused(&repo);
+}
+
+#[test]
+fn rejects_different_admin_entry_even_with_same_commit() {
+    let repo = linked();
+    run_git(
+        &["worktree", "add", "-b", "topic-more", "other"],
+        &repo.path(),
+    );
+    fs::copy(
+        repo.path().join("other/.git"),
+        repo.path().join("checkout/.git"),
+    )
+    .expect("replace link");
+    refused(&repo);
+}
+
+#[test]
+fn resolves_exact_branch_with_matching_tag() {
+    let repo = linked();
+    run_git(&["tag", "topic"], &repo.path());
+    run_git(&["worktree", "lock", "checkout"], &repo.path());
+    check(
+        &repo,
+        &["exec", "topic", "--", "git", "symbolic-ref", "HEAD"],
+    )
+    .success()
+    .stdout("refs/heads/topic\n");
+}
+
+#[test]
+fn rejects_ambiguous_branch_registration() {
+    let repo = linked();
+    run_git(
+        &["worktree", "add", "--force", "other", "topic"],
+        &repo.path(),
+    );
+    check(
+        &repo,
+        &["exec", "topic", "--", "git", "symbolic-ref", "HEAD"],
+    )
+    .code(5);
+}
+
+#[cfg(unix)]
+#[test]
+fn redirected_external_alias_never_executes() {
+    let repo = TestRepo::new();
+    let root = tempfile::tempdir().expect("external root");
+    let original = root.path().canonicalize().expect("root");
+    let alias = repo.path().join(".worktrees");
+    fs::create_dir(&alias).expect("managed root");
+    run_git(
+        &["worktree", "add", "-b", "topic", ".worktrees/checkout"],
+        &repo.path(),
+    );
+    fs::rename(&alias, original.join("trusted")).expect("save original");
+    run_git(
+        &[
+            "config",
+            "wt.externalWorktrees",
+            original.join("trusted").to_str().expect("utf8"),
+        ],
+        &repo.path(),
+    );
+    std::os::unix::fs::symlink(original.join("trusted"), &alias).expect("alias");
+    check(
+        &repo,
+        &["exec", "topic", "--", "git", "symbolic-ref", "HEAD"],
+    )
+    .success();
+    fs::remove_file(&alias).expect("unlink alias");
+    std::os::unix::fs::symlink(&original, &alias).expect("redirect");
+    refused(&repo);
+}
+
+#[test]
+fn matching_tag_does_not_make_an_unmerged_checkout_prunable() {
+    let repo = linked();
+    let checkout = repo.path().join("checkout");
+    fs::write(checkout.join("new"), "unique").expect("write change");
+    run_git(&["add", "new"], &checkout);
+    run_git(&["commit", "-m", "unique"], &checkout);
+    run_git(&["tag", "topic", "main"], &repo.path());
+    check(&repo, &["prune", "--json"]).code(5);
+    check(
+        &repo,
+        &["exec", "topic", "--", "git", "symbolic-ref", "HEAD"],
+    )
+    .success()
+    .stdout("refs/heads/topic\n");
+    assert!(checkout.join("new").exists());
+}

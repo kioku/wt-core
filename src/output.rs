@@ -212,7 +212,7 @@ impl JsonListResponse {
             .map(|(i, wt)| JsonWorktreeEntry {
                 path: wt.path.display().to_string(),
                 branch: wt.branch.clone(),
-                commit: wt.commit.clone(),
+                commit: wt.short_commit().to_owned(),
                 is_main: wt.is_main,
                 is_current: current_idx == Some(i),
                 stats: None,
@@ -240,7 +240,7 @@ impl JsonListResponse {
             .map(|(i, (wt, stat))| JsonWorktreeEntry {
                 path: wt.path.display().to_string(),
                 branch: wt.branch.clone(),
-                commit: wt.commit.clone(),
+                commit: wt.short_commit().to_owned(),
                 is_main: wt.is_main,
                 is_current: current_idx == Some(i),
                 stats: Some(JsonWorktreeStats::from_status(stat)),

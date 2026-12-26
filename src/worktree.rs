@@ -59,6 +59,8 @@ pub struct AddResult {
 
 /// Result of a successful `go` operation.
 pub struct GoResult {
+    #[cfg(unix)]
+    pub directory: same_file::Handle,
     pub worktree_path: PathBuf,
     pub branch: BranchName,
     pub repo_root: PathBuf,
@@ -174,7 +176,7 @@ pub fn diff_dirty(
         label: worktree
             .branch
             .clone()
-            .unwrap_or_else(|| format!("detached at {}", worktree.commit)),
+            .unwrap_or_else(|| format!("detached at {}", worktree.short_commit())),
         command,
     })
 }
@@ -307,18 +309,31 @@ pub fn add(repo: &RepoRoot, branch: &BranchName, base: Option<&str>) -> Result<A
 
 /// Resolve and return the path of an existing worktree for the given branch.
 pub fn go(repo: &RepoRoot, branch: &BranchName) -> Result<GoResult> {
-    let worktrees = git::list_worktrees_readonly(repo)?;
+    let worktrees = git::navigation_entries(repo, false)?;
 
-    let found = worktrees
+    let mut matches = worktrees
         .iter()
-        .find(|wt| wt.branch.as_deref() == Some(branch.as_str()));
-
+        .filter(|wt| wt.branch.as_deref() == Some(branch.as_str()));
+    let found = matches.next();
+    if matches.next().is_some() {
+        return Err(AppError::conflict(format!(
+            "multiple worktrees registered for branch '{branch}'"
+        )));
+    }
     match found {
-        Some(wt) if wt.path.is_dir() => Ok(GoResult {
-            worktree_path: wt.path.clone(),
-            branch: branch.clone(),
-            repo_root: repo.to_path_buf(),
-        }),
+        Some(wt) if wt.path.is_dir() => {
+            #[cfg(unix)]
+            let directory = same_file::Handle::from_path(&wt.path)
+                .map_err(|_| AppError::conflict("cannot open registered checkout"))?;
+            git::verify_navigation(repo, wt)?;
+            Ok(GoResult {
+                #[cfg(unix)]
+                directory,
+                worktree_path: wt.path.clone(),
+                branch: branch.clone(),
+                repo_root: repo.to_path_buf(),
+            })
+        }
         Some(wt) => {
             let quoted_path = shell_quote(&wt.path.display().to_string());
             Err(AppError::conflict(format!(
@@ -1184,7 +1199,7 @@ pub fn doctor(repo: &RepoRoot) -> Result<Vec<Diagnostic>> {
     let mut diags = Vec::new();
 
     // Always inspect registrations, including worktrees outside .worktrees.
-    let worktrees = git::list_worktrees_readonly(repo)?;
+    let worktrees = git::navigation_entries(repo, true)?;
     let managed_paths: Vec<_> = worktrees.iter().map(|wt| &wt.path).collect();
     let wt_dir = worktrees_dir(repo)?;
     match std::fs::read_dir(&wt_dir) {

@@ -406,7 +406,7 @@ fn print_list_default(worktrees: &[domain::Worktree], cwd: Option<&std::path::Pa
             "{:<50} {:<20} {}{}{}",
             wt.path.display(),
             branch_str,
-            wt.commit,
+            wt.short_commit(),
             main_tag,
             here_tag
         );
@@ -765,6 +765,16 @@ fn cmd_exec(
     let repo = resolve_repo(repo)?;
     let result = worktree::go(&repo, &BranchName::new(branch))?;
 
+    // On Unix exec inherits the directory itself. A replacement at the
+    // old pathname after resolution must never receive the command.
+    #[cfg(unix)]
+    {
+        let changed = || AppError::conflict("checkout changed during command resolution");
+        std::env::set_current_dir(&result.worktree_path).map_err(|_| changed())?;
+        if same_file::Handle::from_path(".").map_err(|_| changed())? != result.directory {
+            return Err(changed());
+        }
+    }
     if json {
         print_json_stderr(&JsonExecResponse {
             event: "exec_resolved",
@@ -777,9 +787,10 @@ fn cmd_exec(
     }
 
     let mut process = ProcessCommand::new(program);
+    #[cfg(not(unix))]
+    process.current_dir(&result.worktree_path);
     process
         .args(&command[1..])
-        .current_dir(&result.worktree_path)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
@@ -879,7 +890,11 @@ fn pick_worktree(worktrees: &[domain::Worktree]) -> Result<BranchName> {
         .map(|wt| {
             let branch = wt.branch.as_deref().unwrap_or("(detached)");
             let tag = if wt.is_main { " [main]" } else { "" };
-            format!("{branch:<30} {:<50} {}{tag}", wt.path.display(), wt.commit)
+            format!(
+                "{branch:<30} {:<50} {}{tag}",
+                wt.path.display(),
+                wt.short_commit()
+            )
         })
         .collect();
 
@@ -991,7 +1006,11 @@ fn pick_action_worktree_entry(
         .iter()
         .map(|wt| {
             let branch = wt.branch.as_deref().unwrap_or("(detached)");
-            format!("{branch:<30} {:<50} {}", wt.path.display(), wt.commit)
+            format!(
+                "{branch:<30} {:<50} {}",
+                wt.path.display(),
+                wt.short_commit()
+            )
         })
         .collect();
 
