@@ -132,13 +132,11 @@ pub(crate) fn lock_is_held(path: &Path) -> Result<bool> {
             path.display()
         ))
     })?;
-    if locked {
-        return Ok(true);
-    }
     #[cfg(unix)]
-    return child_lock_is_held(path);
-    #[cfg(not(unix))]
-    Ok(false)
+    if !locked {
+        return child_lock_is_held(path);
+    }
+    Ok(locked)
 }
 
 #[cfg(unix)]
