@@ -309,7 +309,7 @@ pub fn add(repo: &RepoRoot, branch: &BranchName, base: Option<&str>) -> Result<A
 
 /// Resolve and return the path of an existing worktree for the given branch.
 pub fn go(repo: &RepoRoot, branch: &BranchName) -> Result<GoResult> {
-    let worktrees = git::navigation_entries(repo, false)?;
+    let worktrees = git::registration_snapshot(repo)?;
 
     let mut matches = worktrees
         .iter()
@@ -782,7 +782,11 @@ fn prune_dry_run_inner(
     let target = resolve_integration_target(repo, mainline_override, !repair_stale_markers)?;
     let mainline = target.revision.clone();
 
-    let worktrees = git::list_worktrees_readonly(repo)?;
+    let worktrees = if lifecycle_lock.is_some() {
+        git::list_worktrees_readonly(repo)?
+    } else {
+        git::registration_snapshot(repo)?
+    };
     let worktree_branches: HashSet<String> = worktrees
         .iter()
         .filter_map(|wt| wt.branch.clone())
@@ -2525,7 +2529,7 @@ pub fn merge_preflight(
     branch: Option<&BranchName>,
     into: Option<&str>,
 ) -> Result<MergePreflight> {
-    merge_preflight_inner(repo, branch, into)
+    merge_preflight_inner(repo, branch, into, git::registration_snapshot(repo)?)
 }
 
 pub(crate) fn merge_preflight_with_lifecycle_lock(
@@ -2535,16 +2539,15 @@ pub(crate) fn merge_preflight_with_lifecycle_lock(
     lifecycle_lock: &operation_state::MergeLifecycleLock,
 ) -> Result<MergePreflight> {
     git::prune_worktree_metadata_with_lifecycle_lock(repo, lifecycle_lock)?;
-    merge_preflight_inner(repo, branch, into)
+    merge_preflight_inner(repo, branch, into, git::list_worktrees_readonly(repo)?)
 }
 
 fn merge_preflight_inner(
     repo: &RepoRoot,
     branch: Option<&BranchName>,
     into: Option<&str>,
+    worktrees: Vec<Worktree>,
 ) -> Result<MergePreflight> {
-    let worktrees = git::list_worktrees_readonly(repo)?;
-
     let target_branch = match branch {
         Some(branch) => branch.clone(),
         None => resolve_branch_from_cwd(&worktrees)?,

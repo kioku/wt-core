@@ -372,3 +372,31 @@ fn redirected_checkout_admin_link_is_rejected() {
     f.cmd().args(["go", "old"]).assert().code(5);
     f.check();
 }
+
+#[test]
+fn listing_external_siblings_has_a_bounded_git_invocation_count() {
+    let f = Moved::new();
+    let count = |label: &str| {
+        let trace = f.outside.path().join(label);
+        f.cmd()
+            .env("GIT_TRACE2_EVENT", &trace)
+            .args(["list", "--json"])
+            .assert()
+            .success();
+        fs::read_to_string(trace)
+            .expect("trace")
+            .lines()
+            .filter(|line| {
+                serde_json::from_str::<serde_json::Value>(line).expect("event")["event"] == "start"
+            })
+            .count()
+    };
+    let before = count("first");
+    for branch in ["second", "third", "fourth"] {
+        add(&f.main.path(), branch);
+    }
+    assert!(before > 0);
+    assert_eq!(count("after"), before);
+    fs::copy(f.main.path().join(".git/HEAD"), f.old.join(".git")).expect("replace link");
+    f.cmd().args(["list", "--json"]).assert().code(5);
+}

@@ -295,7 +295,7 @@ fn cmd_list(
     color: ColorChoice,
 ) -> Result<()> {
     let repo = resolve_repo(repo)?;
-    let worktrees = git::list_worktrees_readonly(&repo)?;
+    let worktrees = git::registration_snapshot(&repo)?;
     let cwd = std::env::current_dir()
         .ok()
         .and_then(|p| p.canonicalize().ok());
