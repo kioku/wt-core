@@ -112,6 +112,10 @@ fn git_command(
         return Err(classify_git_error(msg));
     }
 
+    if args == ["worktree", "list", "--porcelain", "-z"] {
+        return String::from_utf8(output.stdout)
+            .map_err(|_| AppError::conflict("cannot represent non-UTF-8 Git registration"));
+    }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
@@ -198,7 +202,7 @@ pub fn list_worktrees(repo: &RepoRoot) -> Result<Vec<Worktree>> {
 /// Merge preflight and `--inspect` use this variant so inspection never
 /// changes repository state, including stale-worktree administrative files.
 pub fn list_worktrees_readonly(repo: &RepoRoot) -> Result<Vec<Worktree>> {
-    let raw = git(&["worktree", "list", "--porcelain"], repo.as_ref())?;
+    let raw = git(&["worktree", "list", "--porcelain", "-z"], repo.as_ref())?;
     let mut entries = parse_worktree_porcelain(&raw, repo)?;
     if let Some(layout) = Layout::read(repo)? {
         layout.resolve(&mut entries)?;
@@ -241,7 +245,7 @@ fn parse_porcelain_block(block: &str) -> Option<RawEntry> {
     let mut branch = None;
     let mut is_bare = false;
 
-    for line in block.lines() {
+    for line in block.split('\0') {
         apply_porcelain_line(line, &mut path, &mut commit, &mut branch, &mut is_bare);
     }
 
@@ -284,7 +288,7 @@ fn apply_porcelain_line(
 /// to set `is_main`.  This avoids mismatches when paths differ in
 /// canonicalization (e.g. symlinks).
 fn parse_worktree_porcelain(raw: &str, _repo: &RepoRoot) -> Result<Vec<Worktree>> {
-    let blocks: Vec<&str> = raw.split("\n\n").collect();
+    let blocks: Vec<&str> = raw.split("\0\0").collect();
     let mut seen_paths = HashSet::new();
 
     let worktrees = blocks
@@ -369,7 +373,7 @@ pub fn delete_branch_at_cas(
         )));
     }
 
-    let worktrees = git(&["worktree", "list", "--porcelain"], path)
+    let worktrees = git(&["worktree", "list", "--porcelain", "-z"], path)
         .and_then(|raw| parse_worktree_porcelain(&raw, &RepoRoot(path.to_path_buf())))?;
     if let Some(worktree) = worktrees
         .iter()
@@ -392,7 +396,7 @@ pub fn delete_branch_at_cas(
     // A raw Git worktree add can register a checkout without changing the
     // branch ref after the preflight listing. Recheck after the CAS and repair
     // the only unsafe outcome (the deleted ref) before reporting success.
-    let worktrees = git(&["worktree", "list", "--porcelain"], path)
+    let worktrees = git(&["worktree", "list", "--porcelain", "-z"], path)
         .and_then(|raw| parse_worktree_porcelain(&raw, &RepoRoot(path.to_path_buf())))?;
     if worktrees
         .iter()
@@ -2260,7 +2264,8 @@ HEAD def4567890abc
 branch refs/heads/feat-x
 
 ";
-        let result = parse_worktree_porcelain(raw, &repo).expect("should parse");
+        let result =
+            parse_worktree_porcelain(&raw.replace('\n', "\0"), &repo).expect("should parse");
         assert_eq!(result.len(), 2);
 
         assert!(result[0].is_main, "first entry is always the main worktree");
@@ -2280,7 +2285,8 @@ HEAD abc1234
 bare
 
 ";
-        let result = parse_worktree_porcelain(raw, &repo).expect("should parse");
+        let result =
+            parse_worktree_porcelain(&raw.replace('\n', "\0"), &repo).expect("should parse");
         assert!(result.is_empty());
     }
 
@@ -2288,7 +2294,8 @@ bare
     fn parse_porcelain_no_trailing_newline() {
         let repo = RepoRoot(PathBuf::from("/repo"));
         let raw = "worktree /repo\nHEAD abc1234\nbranch refs/heads/main";
-        let result = parse_worktree_porcelain(raw, &repo).expect("should parse");
+        let result =
+            parse_worktree_porcelain(&raw.replace('\n', "\0"), &repo).expect("should parse");
         assert_eq!(result.len(), 1);
         assert!(result[0].is_main);
     }
@@ -2314,7 +2321,8 @@ HEAD 9876543210fed
 branch refs/heads/other
 
 ";
-        let result = parse_worktree_porcelain(raw, &repo).expect("should parse");
+        let result =
+            parse_worktree_porcelain(&raw.replace('\n', "\0"), &repo).expect("should parse");
 
         assert_eq!(result.len(), 3);
         assert_eq!(result[0].path, PathBuf::from("/repo"));
