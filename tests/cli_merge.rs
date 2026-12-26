@@ -798,9 +798,12 @@ fn merge_lifecycle_lock_recovers_after_owner_death_without_stale_finalization() 
 #[cfg(unix)]
 fn wait_for_file(path: &std::path::Path) {
     use std::thread::sleep;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
-    for _ in 0..200 {
+    // A Git child can start slowly while other fixtures run in parallel.
+    // Wait for the marker itself and keep a bounded failure deadline.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
         if path.is_file() {
             return;
         }
