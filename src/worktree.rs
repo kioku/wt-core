@@ -248,7 +248,11 @@ pub fn add(
 ) -> std::result::Result<AddResult, AddFailure> {
     // Refuse if branch already exists locally.
     if git::branch_exists(repo, branch) {
-        return Err(AppError::conflict(format!("branch '{}' already exists", branch)).into());
+        return Err(
+            AppError::conflict(format!("branch '{}' already exists", branch))
+                .with_reason("branch_exists")
+                .into(),
+        );
     }
 
     // Validate base revision if specified.
@@ -342,7 +346,8 @@ pub fn go(repo: &RepoRoot, branch: &BranchName) -> Result<GoResult> {
             #[cfg(unix)]
             let directory = same_file::Handle::from_path(&wt.path)
                 .map_err(|_| AppError::conflict("cannot open registered checkout"))?;
-            git::verify_navigation(repo, wt, layout.as_ref(), &worktrees)?;
+            git::verify_navigation(repo, wt, layout.as_ref(), &worktrees)
+                .map_err(|e| e.with_reason("identity_mismatch"))?;
             Ok(GoResult {
                 #[cfg(unix)]
                 directory,
@@ -356,11 +361,12 @@ pub fn go(repo: &RepoRoot, branch: &BranchName) -> Result<GoResult> {
             Err(AppError::conflict(format!(
                 "worktree for branch '{branch}' is unavailable at {}; inspect its Git metadata; if it is locked, run `git worktree unlock {quoted_path}` when safe, then run `wt prune --execute` or `git worktree remove --force {quoted_path}`",
                 wt.path.display()
-            )))
+            )).with_reason("checkout_missing"))
         }
-        None => Err(AppError::usage(format!(
-            "no worktree found for branch '{branch}'"
-        ))),
+        None => Err(
+            AppError::usage(format!("no worktree found for branch '{branch}'"))
+                .with_reason("worktree_not_found"),
+        ),
     }
 }
 
@@ -502,7 +508,15 @@ fn remove_with_branch_context(
     // filesystem behavior. The lifecycle lock serializes cooperating wt-core
     // commands, while validation and the branch OID CAS fail closed on
     // detectable changes.
-    if let Err(error) = git::remove_worktree(repo, &removed_path, force, &lifecycle_lock) {
+    let removal =
+        git::remove_worktree(repo, &removed_path, force, &lifecycle_lock).map_err(|error| {
+            if wt.locked {
+                error.with_reason("locked")
+            } else {
+                error
+            }
+        });
+    if let Err(error) = removal {
         let rollback = rollback_preservation_if_requested(
             keep_branch,
             repo,
@@ -599,6 +613,7 @@ fn with_preservation_rollback_error(error: AppError, rollback: Result<()>) -> Ap
     match rollback {
         Ok(()) => error,
         Err(rollback_error) => AppError {
+            reason: error.reason,
             code: error.code,
             message: format!(
                 "{error}; preservation marker rollback failed and requires repair: {rollback_error}"
@@ -2765,6 +2780,7 @@ fn classify_merge_failure(
             target_branch
         )),
         MergeFailureKind::GitFailure => AppError {
+            reason: error.reason,
             code: error.code,
             message: format!("merge of '{}' failed and was aborted\n{error}", target_branch),
         },
@@ -3322,6 +3338,7 @@ fn continue_merge_commit(
         DetachedHeadGuard::new(&state.destination_path, &destination_branch, lifecycle_lock);
     if let Err(error) = git::merge_continue(&state.destination_path, lifecycle_lock) {
         return Err(AppError {
+            reason: error.reason,
             code: error.code,
             message: format!(
                 "managed merge continuation failed; state was preserved — resolve hook or Git errors and retry `wt merge --continue`\n{error}"
@@ -3452,6 +3469,7 @@ pub fn merge_abort_operation(repo: &RepoRoot) -> Result<MergeOperationReport> {
 
     git::merge_abort_checked(&state.destination_path, &lifecycle_lock).map_err(|error| {
         AppError {
+            reason: error.reason,
             code: error.code,
             message: format!("managed merge abort failed; state was preserved\n{error}"),
         }

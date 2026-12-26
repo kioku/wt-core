@@ -270,3 +270,50 @@ fn json_failure_after_repository_resolution_is_structured() {
     assert_eq!(value["ok"], false);
     assert_eq!(value["exit_code"], 1);
 }
+
+#[test]
+fn capabilities_and_json_failure_contracts() {
+    let repo = fixtures::TestRepo::new();
+    let run = |args: &[&str]| {
+        let out = wt_core()
+            .args(args)
+            .current_dir(repo.path())
+            .output()
+            .expect("run");
+        let body: serde_json::Value = serde_json::from_slice(&out.stdout).expect("one object");
+        if !out.status.success() {
+            assert_eq!(body["ok"], false);
+            assert_eq!(body["exit_code"], out.status.code().expect("exit code"));
+        }
+        body
+    };
+    fixtures::run_git(&["worktree", "add", "-b", "topic", "tree"], &repo.path());
+    fixtures::run_git(&["worktree", "lock", "tree"], &repo.path());
+    assert_eq!(run(&["remove", "topic", "--json"])["reason"], "locked");
+    fixtures::run_git(&["worktree", "unlock", "tree"], &repo.path());
+    std::fs::write(repo.path().join("tree/file"), "local").expect("dirty");
+    assert_eq!(run(&["remove", "topic", "--json"])["reason"], "dirty");
+    let caps = run(&["capabilities", "--json"]);
+    assert_eq!(caps["schema_version"], 1);
+    assert!(caps["commands"]["exec"]["options"]
+        .as_array()
+        .expect("options")
+        .iter()
+        .any(|o| o == "--metadata-file"));
+    assert_eq!(run(&["add", "--json"])["reason"], "invalid_arguments");
+    assert_eq!(
+        run(&["go", "absent", "--json"])["reason"],
+        "worktree_not_found"
+    );
+    assert_eq!(run(&["add", "main", "--json"])["reason"], "branch_exists");
+    wt_core()
+        .args(["exec", "--json", "--", "echo", "--json"])
+        .assert()
+        .failure()
+        .stdout("");
+    wt_core()
+        .args(["list", "--help", "--json"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Usage:"));
+}
