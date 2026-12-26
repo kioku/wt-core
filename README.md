@@ -386,6 +386,32 @@ the branch name itself:
 
 Example: branch `feature/auth` → `.worktrees/feature-auth--a1b2c3d4/`
 
+### External worktree directory on Unix
+
+A repository whose `.worktrees` directory has moved may retain its original
+Git registrations. Set `wt.externalWorktrees` in the repository's **local**
+Git config to the absolute physical directory. The sole permitted alias is
+`<repo>/.worktrees`, an absolute symlink to that exact directory.
+
+```sh
+git config --local wt.externalWorktrees "$external_directory"
+wt doctor
+```
+
+This setting does not move files or rewrite Git metadata. Finish managed
+operations and stop writers before moving a directory. Verify existing relative
+links separately. Use an owned, dedicated directory outside the repository.
+The repository, external directory and checkouts must be real directories owned
+by the current user without group or public write access. Parent directories
+must also be trusted. A missing root, a second configured value, a redirected
+alias or a symlinked checkout stops the operation.
+
+Commands report physical paths. New worktrees are registered there directly.
+While external placement is configured, wt skips the automatic repository-wide
+Git metadata prune. Explicit wt pruning of integrated checkouts still checks
+their identity. If reversing the move, account for any new physical registrations
+before restoring the original directory and unsetting the local setting.
+
 ## Output Modes
 
 | Flag                | Behavior                                                                  |

@@ -2,6 +2,7 @@ mod cli;
 mod commands;
 mod domain;
 mod error;
+mod external;
 mod git;
 mod materialize;
 mod object_copy;
