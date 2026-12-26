@@ -409,3 +409,66 @@ fn exec_reports_signal_termination_directly() {
         .expect("exec should start");
     assert_eq!(status.signal(), Some(15));
 }
+
+#[test]
+fn metadata_distinguishes_lookup_and_launch_failures_without_clobbering_files() {
+    let repo = fixtures::TestRepo::new();
+    let invoke = |branch: &str, file: &str| {
+        wt_core()
+            .current_dir(repo.path())
+            .args([
+                "exec",
+                branch,
+                "--metadata-file",
+                file,
+                "--",
+                "missing-executable-for-test",
+            ])
+            .assert()
+            .code(1)
+            .stdout("");
+        std::fs::read_to_string(repo.path().join(file))
+            .expect("metadata")
+            .lines()
+            .map(|line| {
+                serde_json::from_str::<serde_json::Value>(line).expect("json")["event"]
+                    .as_str()
+                    .expect("event")
+                    .to_owned()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(invoke("absent", "lookup"), ["exec_resolution_failed"]);
+    assert_eq!(
+        invoke("main", "launch"),
+        ["exec_resolved", "exec_launch_failed"]
+    );
+    assert_eq!(invoke("main", "lookup"), ["exec_resolution_failed"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn exec_metadata_is_separate_from_both_child_streams() {
+    let repo = fixtures::TestRepo::new();
+    add_worktree(&repo, "topic");
+    wt_core()
+        .current_dir(repo.path())
+        .args([
+            "exec",
+            "topic",
+            "--metadata-file",
+            "events",
+            "--",
+            "sh",
+            "-c",
+            "echo payload; echo warning >&2; exit 17",
+        ])
+        .assert()
+        .code(17)
+        .stdout("payload\n")
+        .stderr("warning\n");
+    let line = fs::read_to_string(repo.path().join("events")).expect("file in caller directory");
+    let record: serde_json::Value = serde_json::from_str(&line).expect("one object");
+    assert_eq!(record["event"], "exec_resolved");
+    assert_eq!(record["branch"], "topic");
+}

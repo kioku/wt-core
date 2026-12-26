@@ -72,8 +72,9 @@ pub fn run(cli: Cli) -> Result<RunOutcome> {
             branch,
             repo,
             json,
+            metadata_file,
             command,
-        } => cmd_exec(&branch, repo, json, command),
+        } => cmd_exec(&branch, repo, json, metadata_file, command),
         Command::Remove {
             branch,
             force,
@@ -753,15 +754,51 @@ fn cmd_go(
     Ok(())
 }
 
-fn cmd_exec(
-    branch: &str,
-    repo: Option<PathBuf>,
-    json: bool,
-    command: Vec<OsString>,
-) -> Result<RunOutcome> {
-    let program = command
-        .first()
-        .ok_or_else(|| AppError::usage("command is required after `--`"))?;
+struct ExecMetadata(Option<std::fs::File>);
+
+impl ExecMetadata {
+    fn open(path: Option<PathBuf>) -> Result<Self> {
+        let Some(path) = path else {
+            return Ok(Self(None));
+        };
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options
+            .open(path)
+            .map_err(|e| AppError::usage(format!("cannot create exec metadata file: {e}")))?;
+        Ok(Self(Some(file)))
+    }
+
+    fn emit(&mut self, value: &impl serde::Serialize) -> Result<()> {
+        use std::io::Write;
+        let Some(file) = &mut self.0 else {
+            return Ok(());
+        };
+        let mut line = serde_json::to_vec(value)
+            .map_err(|e| AppError::usage(format!("cannot encode exec metadata: {e}")))?;
+        line.push(b'\n');
+        file.write_all(&line)
+            .map_err(|e| AppError::usage(format!("cannot write exec metadata: {e}")))
+    }
+
+    fn failure(&mut self, event: &'static str, error: AppError) -> AppError {
+        let value = serde_json::json!({"event":event,"exit_code":error.code as i32,"message":error.message});
+        match self.emit(&value) {
+            Ok(()) => error,
+            Err(write_error) => AppError {
+                code: error.code,
+                message: format!("{}; {}", error.message, write_error.message),
+            },
+        }
+    }
+}
+
+fn resolve_exec(branch: &str, repo: Option<PathBuf>) -> Result<worktree::GoResult> {
     let repo = resolve_repo(repo)?;
     let result = worktree::go(&repo, &BranchName::new(branch))?;
 
@@ -775,15 +812,32 @@ fn cmd_exec(
             return Err(changed());
         }
     }
-    if json {
-        print_json_stderr(&JsonExecResponse {
+    Ok(result)
+}
+
+fn cmd_exec(
+    branch: &str,
+    repo: Option<PathBuf>,
+    json: bool,
+    metadata_file: Option<PathBuf>,
+    command: Vec<OsString>,
+) -> Result<RunOutcome> {
+    let program = command
+        .first()
+        .ok_or_else(|| AppError::usage("command is required after `--`"))?;
+    let mut metadata = ExecMetadata::open(metadata_file)?;
+    let result =
+        resolve_exec(branch, repo).map_err(|e| metadata.failure("exec_resolution_failed", e))?;
+    if json || metadata.0.is_some() {
+        let record = JsonExecResponse {
             event: "exec_resolved",
             resolved: true,
             message: format!("resolved worktree for branch '{branch}'"),
             branch: result.branch.to_string(),
             repo_root: result.repo_root.display().to_string(),
             worktree_path: result.worktree_path.display().to_string(),
-        })?;
+        };
+        write_exec_resolution(&mut metadata, json, &record)?;
     }
 
     let mut process = ProcessCommand::new(program);
@@ -798,26 +852,51 @@ fn cmd_exec(
     // not redirect the command away from the resolved worktree.
     git::sanitize_git_environment(&mut process);
 
-    run_resolved_command(process, program)
+    run_resolved_command(process, program, &mut metadata)
 }
 
 #[cfg(unix)]
-fn run_resolved_command(mut process: ProcessCommand, program: &OsStr) -> Result<RunOutcome> {
+fn run_resolved_command(
+    mut process: ProcessCommand,
+    program: &OsStr,
+    metadata: &mut ExecMetadata,
+) -> Result<RunOutcome> {
     use std::os::unix::process::CommandExt;
 
     // Resolution has already completed. Replacing this process gives the
     // command exact inherited stdio, exit status, and signal semantics; a
     // supervisor terminating wt-core therefore terminates the command itself.
     let error = process.exec();
-    Err(execution_error(program, error))
+    Err(metadata.failure("exec_launch_failed", execution_error(program, error)))
 }
 
 #[cfg(not(unix))]
-fn run_resolved_command(mut process: ProcessCommand, program: &OsStr) -> Result<RunOutcome> {
-    let status = process
-        .status()
-        .map_err(|error| execution_error(program, error))?;
+fn run_resolved_command(
+    mut process: ProcessCommand,
+    program: &OsStr,
+    metadata: &mut ExecMetadata,
+) -> Result<RunOutcome> {
+    let mut child = process
+        .spawn()
+        .map_err(|error| metadata.failure("exec_launch_failed", execution_error(program, error)))?;
+    let status = child.wait().map_err(|error| {
+        metadata.failure(
+            "exec_wait_failed",
+            AppError::usage(format!("cannot wait for child: {error}")),
+        )
+    })?;
     Ok(child_outcome(status))
+}
+
+fn write_exec_resolution(
+    metadata: &mut ExecMetadata,
+    json: bool,
+    record: &JsonExecResponse,
+) -> Result<()> {
+    if json {
+        print_json_stderr(record).map_err(|e| metadata.failure("exec_output_failed", e))?;
+    }
+    metadata.emit(record)
 }
 
 fn execution_error(program: &OsStr, error: std::io::Error) -> AppError {

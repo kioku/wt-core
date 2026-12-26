@@ -132,6 +132,20 @@ with normal `Command` process execution and waits for its exit status. Child
 processes are not placed in a custom containment boundary; Windows console
 and descendant behavior follows native operating-system semantics.
 
+For a separate machine-readable channel use
+`wt exec topic --metadata-file result.jsonl -- git status`. Choose a fresh
+filename in a trusted directory. Relative names resolve before changing
+directory. Existing files are refused and the command does not start.
+
+Read the JSON Lines file after the process ends. A resolution failure emits
+`exec_resolution_failed`. A successful lookup emits `exec_resolved`. If launch
+fails, a second record contains `exec_launch_failed`. Output or wait errors
+use `exec_output_failed` or `exec_wait_failed`. Failure records include
+`exit_code` and `message`. Child output stays on its original streams.
+Use the process status for the child result. A resolution record alone
+cannot prove completion after an interruption. File creation, write and
+argument parsing failures may leave no usable record.
+
 ### `wt list`
 
 Lists all worktrees with branch, commit, and status information. The current
