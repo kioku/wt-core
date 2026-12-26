@@ -1365,6 +1365,7 @@ pub struct MergeOperationReport {
     pub branch_deleted: bool,
     pub push_done: bool,
     pub pending_actions: Vec<String>,
+    pub finish_key: Option<String>,
     pub recovery: Option<String>,
     pub state_path: PathBuf,
 }
@@ -1478,6 +1479,7 @@ fn operation_report_base(state: &MergeOperationState, state_path: PathBuf) -> Me
         branch_deleted: state.progress.branch_deleted,
         push_done: state.progress.push_done,
         pending_actions: Vec::new(),
+        finish_key: None,
         recovery: None,
         state_path,
     }
@@ -1498,6 +1500,7 @@ fn no_operation_report(state_path: PathBuf) -> MergeOperationReport {
         branch_deleted: false,
         push_done: false,
         pending_actions: Vec::new(),
+        finish_key: None,
         recovery: None,
         state_path,
     }
@@ -1518,6 +1521,7 @@ fn corrupt_operation_report(path: PathBuf, reason: String) -> MergeOperationRepo
         branch_deleted: false,
         push_done: false,
         pending_actions: Vec::new(),
+        finish_key: None,
         recovery: Some(format!(
             "managed merge state is corrupt ({reason}); preserve '{}', inspect the destination, and repair or remove the state only after recovery",
             path.display()
@@ -2161,7 +2165,11 @@ fn publication_status(
             report.state = "published".to_string();
             report.push_done = true;
             report.pending_actions = vec!["finish".to_string()];
-            report.recovery = Some(format!("Local and origin destination tips contain the recorded merge. Run wt merge --finish {} to retire only this journal and leave the source untouched",finish_key(state)));
+            let key = finish_key(state);
+            report.recovery = Some(format!(
+                "Local and origin destination tips contain the recorded merge. Run wt merge --finish {key} to retire only this journal and leave the source untouched"
+            ));
+            report.finish_key = Some(key);
         }
         Err(error) if report.state == "stale" || !report.push_done => {
             report.recovery = Some(format!("{}. Journal retained", error.message));

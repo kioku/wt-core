@@ -4138,6 +4138,8 @@ fn finish_requires_current_publication_and_keeps_source() {
     let report: serde_json::Value =
         serde_json::from_slice(&status.get_output().stdout).expect("status");
     assert_eq!(report["state"], "published");
+    assert_eq!(report["finish_key"], key);
+    assert_eq!(report["pending_actions"], serde_json::json!(["finish"]));
     assert!(report["recovery"]
         .as_str()
         .expect("guide")
@@ -4146,6 +4148,10 @@ fn finish_requires_current_publication_and_keeps_source() {
     merge(&["--continue"]).assert().code(5);
     run_git(&["config", "remote.origin.pushurl", "missing.git"], &dir);
     merge(&["--finish", &key]).assert().code(5);
+    let status = merge(&["--status"]).assert().code(5);
+    let unverified: serde_json::Value =
+        serde_json::from_slice(&status.get_output().stdout).expect("status");
+    assert!(unverified.get("finish_key").is_none());
     run_git(&["config", "--unset", "remote.origin.pushurl"], &dir);
     let local = git_rev_parse(&dir, "HEAD");
     run_git(&["update-ref", "refs/heads/main", &old], &dir);
@@ -4161,7 +4167,12 @@ fn finish_requires_current_publication_and_keeps_source() {
     merge(&["--finish", &key]).assert().code(5);
     assert_eq!(std::fs::read(&path).expect("unchanged"), original);
     run_git(&["push", "origin", "main"], &dir);
-    merge(&["--finish", &key]).assert().success();
+    merge(&[
+        "--finish",
+        report["finish_key"].as_str().expect("verified key"),
+    ])
+    .assert()
+    .success();
     assert!(!path.exists());
     assert!(source.join("shared.txt").exists());
     assert_branch_exists(&dir, "feature/recover");

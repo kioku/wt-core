@@ -1554,6 +1554,7 @@ fn json_merge_operation(report: &worktree::MergeOperationReport) -> JsonMergeOpe
         branch_deleted: report.branch_deleted,
         push_done: report.push_done,
         pending_actions: report.pending_actions.clone(),
+        finish_key: report.finish_key.clone(),
         recovery: report.recovery.clone(),
         state_path: Some(report.state_path.display().to_string()),
     }
@@ -1574,6 +1575,7 @@ fn empty_merge_operation(message: &str) -> JsonMergeOperation {
         branch_deleted: false,
         push_done: false,
         pending_actions: Vec::new(),
+        finish_key: None,
         recovery: Some(message.to_string()),
         state_path: None,
     }

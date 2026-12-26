@@ -243,6 +243,11 @@ against both the local destination and the live branch on origin. If the
 remote history is unavailable locally, fetch it and check again. A different
 push URL, missing branch or inconclusive result leaves the journal in place.
 
+When publication is verified, `wt merge --status --json` returns a
+`finish_key` alongside the pending `finish` action. Pass it as one argument
+to `--finish`. If the key is absent or rejected, refresh status before
+taking any action.
+
 To keep the source and skip any remaining cleanup, run the exact
 `wt merge --finish <OPERATION>` command shown by status. It rechecks publication
 under the lifecycle lock and retires only that journal generation. It never
