@@ -729,6 +729,11 @@ fn cmd_go(
 
     match fmt {
         NavigationFormat::CdPath => {
+            if path_str.contains(['\r', '\n']) {
+                return Err(AppError::conflict(
+                    "shell navigation cannot represent this path; use exec",
+                ));
+            }
             println!("{path_str}");
         }
         NavigationFormat::Json => {
