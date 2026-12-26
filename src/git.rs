@@ -112,7 +112,8 @@ fn git_command(
         return Err(classify_git_error(msg));
     }
 
-    if args == ["worktree", "list", "--porcelain", "-z"] {
+    if args == ["worktree", "list", "--porcelain", "-z"] || args.contains(&"--path-format=absolute")
+    {
         return String::from_utf8(output.stdout)
             .map_err(|_| AppError::conflict("cannot represent non-UTF-8 Git registration"));
     }
@@ -166,30 +167,27 @@ fn classify_git_error(msg: String) -> AppError {
 /// Uses `--git-common-dir` so this returns the main worktree root even
 /// when invoked from inside a linked worktree.
 pub fn repo_root(start: &Path) -> Result<RepoRoot> {
-    // First confirm we are inside a git repo.
-    let toplevel = git(&["rev-parse", "--show-toplevel"], start)
-        .map_err(|_| AppError::not_a_repo(format!("not a git repository: {}", start.display())))?;
-
-    // --git-common-dir returns the shared .git directory.  For the main
-    // worktree this is `<repo>/.git`; for a linked worktree it is
-    // `<main-repo>/.git/worktrees/<name>` → common dir = `<main-repo>/.git`.
-    // The returned path, when relative, is relative to the cwd of the git
-    // process (i.e. `start`), so we must resolve it against `start`.
-    let common =
-        git(&["rev-parse", "--git-common-dir"], start).unwrap_or_else(|_| ".git".to_string());
-
-    let common_path = PathBuf::from(start).join(&common);
-    // Git for Windows rejects verbatim drive prefixes in worktree arguments.
-    // Dunce removes them only where the ordinary Win32 path is equivalent.
-    let common_canonical = dunce::canonicalize(&common_path).unwrap_or(common_path);
-
-    // The main repo root is the parent of the common .git directory.
-    let root = common_canonical
-        .parent()
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| PathBuf::from(&toplevel));
-
-    Ok(RepoRoot(root))
+    // The first field is fixed, so the common directory may contain newlines.
+    let invalid = || AppError::not_a_repo(format!("not a git repository: {}", start.display()));
+    let output = git(
+        &[
+            "rev-parse",
+            "--is-inside-work-tree",
+            "--path-format=absolute",
+            "--git-common-dir",
+        ],
+        start,
+    )
+    .map_err(|_| invalid())?;
+    let (inside, common) = output.split_once('\n').ok_or_else(invalid)?;
+    if inside.trim_end() != "true" {
+        return Err(invalid());
+    }
+    let common = common.trim_end_matches(['\r', '\n']);
+    let path = dunce::canonicalize(common).map_err(|_| invalid())?;
+    path.parent()
+        .map(|root| RepoRoot(root.to_owned()))
+        .ok_or_else(invalid)
 }
 
 /// List all worktrees via `git worktree list --porcelain` without mutation.
@@ -219,19 +217,58 @@ pub fn list_worktrees_readonly(repo: &RepoRoot) -> Result<Vec<Worktree>> {
 /// Read-only consumers share a single pass over external registrations.
 /// Operations that use a checkout still verify the selected entry separately.
 pub fn registration_snapshot(repo: &RepoRoot) -> Result<Vec<Worktree>> {
-    navigation_entries(repo, false)
+    navigation_entries(repo, false).map(|(entries, _)| entries)
+}
+
+// Keep small reads serial. For larger sets, check independent filesystem
+// entries with the same worker limit as list stats. Join in registration
+// order so callers see a deterministic failure.
+fn check_entries<T: Sync>(entries: &[T], check: impl Fn(&T) -> Result<()> + Sync) -> Result<()> {
+    if entries.len() < 64 {
+        return entries.iter().try_for_each(check);
+    }
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(4);
+    std::thread::scope(|scope| {
+        let mut jobs = Vec::new();
+        for group in entries.chunks(entries.len().div_ceil(workers)) {
+            let check = &check;
+            jobs.push(scope.spawn(move || group.iter().try_for_each(check)));
+        }
+        for job in jobs {
+            job.join()
+                .map_err(|_| AppError::conflict("registration check failed"))??;
+        }
+        Ok(())
+    })
 }
 
 /// Check reciprocal links in one pass. A directory can exist but contain
 /// a different checkout. Missing ordinary paths remain doctor diagnostics.
-pub fn navigation_entries(repo: &RepoRoot, doctor: bool) -> Result<Vec<Worktree>> {
+pub fn navigation_entries(
+    repo: &RepoRoot,
+    doctor: bool,
+) -> Result<(Vec<Worktree>, Option<Layout>)> {
     let raw = git(&["worktree", "list", "--porcelain", "-z"], repo.as_ref())?;
     let mut entries = parse_worktree_porcelain(&raw, repo)?;
+    // The display parser deduplicates paths. Never authorize a checkout
+    // using an ambiguous registration, even when both branches agree.
+    if raw
+        .split("\0\0")
+        .filter(|block| block.starts_with("worktree "))
+        .count()
+        != entries.len()
+    {
+        return Err(AppError::conflict(
+            "duplicate or unsupported worktree registration",
+        ));
+    }
     let layout = Layout::read(repo)?;
     if let Some(layout) = &layout {
         layout.resolve(&mut entries)?;
     }
-    let mut linked = entries
+    let linked = entries
         .iter()
         .filter(|w| {
             !w.is_main
@@ -240,13 +277,13 @@ pub fn navigation_entries(repo: &RepoRoot, doctor: bool) -> Result<Vec<Worktree>
                         .as_ref()
                         .is_some_and(|l| w.path.parent() == Some(l.dir())))
         })
-        .peekable();
-    if linked.peek().is_none() {
-        return Ok(entries);
+        .collect::<Vec<_>>();
+    if linked.is_empty() {
+        return Ok((entries, layout));
     }
     let common = canonical_git_path(repo.as_ref(), "--git-common-dir")?;
     let index = registration_index(&common)?;
-    for entry in linked {
+    check_entries(&linked, |entry| {
         let file = entry.path.join(".git");
         let invalid = || {
             AppError::conflict(format!(
@@ -263,8 +300,9 @@ pub fn navigation_entries(repo: &RepoRoot, doctor: bool) -> Result<Vec<Worktree>
         if !matches_registration(entry, admin, &common, layout.as_ref())? {
             return Err(invalid());
         }
-    }
-    Ok(entries)
+        Ok(())
+    })?;
+    Ok((entries, layout))
 }
 
 fn matches_registration(
@@ -1532,8 +1570,102 @@ pub fn capture_worktree_identity(repo: &RepoRoot, worktree: &Worktree) -> Result
     verify_checkout(repo, worktree, RefCheck::Lifecycle)
 }
 
-pub fn verify_navigation(repo: &RepoRoot, worktree: &Worktree) -> Result<()> {
-    verify_checkout(repo, worktree, RefCheck::Navigation).map(|_| ())
+/// Git already enumerated all admin backlinks for this snapshot. Inspect
+/// the selected link directly, rejecting any alias to the same Git file.
+fn navigation_admin(worktree: &Worktree, entries: &[Worktree], common: &Path) -> Result<PathBuf> {
+    let invalid = || AppError::conflict("cannot verify unique checkout registration");
+    let file = worktree.path.join(".git");
+    if has_symlink_component(&file) || !file.is_file() {
+        return Err(invalid());
+    }
+    let target = file.canonicalize().map_err(|_| invalid())?;
+    check_entries(entries, |entry| {
+        if entry.path != worktree.path
+            && entry
+                .path
+                .join(".git")
+                .canonicalize()
+                .is_ok_and(|p| p == target)
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    })?;
+    let link = fs::read_to_string(&file).map_err(|_| invalid())?;
+    let value = link.strip_prefix("gitdir:").ok_or_else(invalid)?.trim();
+    let admin = resolve_admin_link(&worktree.path, value)
+        .canonicalize()
+        .map_err(|_| invalid())?;
+    if !matches_registration(worktree, &admin, common, None)? {
+        return Err(invalid());
+    }
+    Ok(admin)
+}
+
+pub fn verify_navigation(
+    repo: &RepoRoot,
+    worktree: &Worktree,
+    layout: Option<&Layout>,
+    entries: &[Worktree],
+) -> Result<()> {
+    if layout.is_some() {
+        verify_checkout(repo, worktree, RefCheck::Navigation)?;
+        return (Layout::read(repo)?.as_ref() == layout)
+            .then_some(())
+            .ok_or_else(|| AppError::conflict("external layout changed during navigation"));
+    }
+    if repo.worktrees_dir().is_symlink() {
+        return Err(AppError::conflict(
+            "unexpected worktree alias during navigation",
+        ));
+    }
+    // A conventional linked checkout needs only one Git process after
+    // reciprocal link verification. Keep the general verifier for other
+    // layouts and paths which cannot use the line-oriented probe.
+    let common = repo.as_ref().join(".git");
+    let path = &worktree.path;
+    if has_symlink_component(&common)
+        || !common.is_dir()
+        || common.to_string_lossy().contains(['\n', '\r'])
+    {
+        return verify_checkout(repo, worktree, RefCheck::Navigation).map(|_| ());
+    }
+    let invalid = || AppError::conflict("checkout does not match the selected Git registration");
+    let common = common.canonicalize().map_err(|_| invalid())?;
+    let admin = match worktree.is_main {
+        true if !has_symlink_component(path)
+            && path.canonicalize().map_err(|_| invalid())?
+                == repo.as_ref().canonicalize().map_err(|_| invalid())? =>
+        {
+            common.clone()
+        }
+        true => return Err(invalid()),
+        false => navigation_admin(worktree, entries, &common)?,
+    };
+    let raw = git(
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+            "--git-dir",
+            "HEAD",
+            "--symbolic-full-name",
+            "HEAD",
+        ],
+        path,
+    )?;
+    let fields = raw.lines().collect::<Vec<_>>();
+    let [owner, directory, oid, reference] = fields.as_slice() else {
+        return Err(invalid());
+    };
+    if Path::new(owner).canonicalize().map_err(|_| invalid())? != common
+        || Path::new(directory).canonicalize().map_err(|_| invalid())? != admin
+        || *oid != worktree.commit
+        || reference.strip_prefix("refs/heads/") != worktree.branch.as_deref()
+    {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -2296,6 +2428,17 @@ mod tests {
         test_git(repo.path(), &["add", "README"]);
         test_git(repo.path(), &["commit", "-m", "initial"]);
         repo
+    }
+
+    #[test]
+    fn registration_checks_report_first_failure_across_groups() {
+        let entries: Vec<usize> = (0..128).collect();
+        let error = check_entries(&entries, |index| match index {
+            31 | 96 => Err(AppError::conflict(index.to_string())),
+            _ => Ok(()),
+        })
+        .expect_err("registration failure");
+        assert_eq!(error.message, "31");
     }
 
     #[test]

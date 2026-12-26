@@ -143,3 +143,46 @@ fn matching_tag_does_not_make_an_unmerged_checkout_prunable() {
     .stdout("refs/heads/topic\n");
     assert!(checkout.join("new").exists());
 }
+
+#[test]
+fn ordinary_navigation_checks_identity_with_bounded_git_calls() {
+    let repo = linked();
+    let trace = repo.path().join("events");
+    Command::new(assert_cmd::cargo_bin!("wt-core"))
+        .current_dir(repo.path().join("checkout"))
+        .env("GIT_TRACE2_EVENT", &trace)
+        .args(["go", "topic", "--json"])
+        .assert()
+        .success();
+    let starts = fs::read_to_string(trace)
+        .expect("trace")
+        .lines()
+        .filter(|line| {
+            serde_json::from_str::<serde_json::Value>(line).expect("event")["event"] == "start"
+        })
+        .count();
+    assert!((1..=4).contains(&starts), "unexpected Git count {starts}");
+}
+
+#[test]
+fn rejects_duplicate_admin_backlinks_to_the_same_checkout() {
+    let repo = linked();
+    let admins = repo.path().join(".git/worktrees");
+    let copy = admins.join("duplicate");
+    fs::create_dir(&copy).expect("duplicate");
+    for name in ["gitdir", "HEAD", "commondir"] {
+        fs::copy(admins.join("checkout").join(name), copy.join(name)).expect("copy admin file");
+    }
+    refused(&repo);
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_another_registration_redirected_to_the_selected_checkout() {
+    let repo = linked();
+    run_git(&["worktree", "add", "-b", "other", "other"], &repo.path());
+    fs::rename(repo.path().join("other"), repo.path().join("saved")).expect("save other");
+    std::os::unix::fs::symlink(repo.path().join("checkout"), repo.path().join("other"))
+        .expect("alias");
+    refused(&repo);
+}
