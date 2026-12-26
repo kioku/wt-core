@@ -101,6 +101,10 @@ pub enum Command {
         #[arg(long)]
         json: bool,
 
+        /// Create a new JSON Lines file for resolution and launch diagnostics
+        #[arg(long)]
+        metadata_file: Option<PathBuf>,
+
         /// Command and arguments to execute; must follow `--`
         #[arg(last = true, required = true, num_args = 1.., value_name = "COMMAND")]
         command: Vec<OsString>,
