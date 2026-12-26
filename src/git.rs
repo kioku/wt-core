@@ -1448,8 +1448,10 @@ fn resolve_admin_link(admin_dir: &Path, link: &str) -> PathBuf {
     }
 }
 
+type RegistrationIndex = std::collections::HashMap<PathBuf, Vec<PathBuf>>;
+
 /// Find the one main-repository admin entry registered for `worktree`.
-fn registered_worktree_admin(common_dir: &Path, worktree: &Path) -> Result<PathBuf> {
+fn registered_worktree_admin(index: &RegistrationIndex, worktree: &Path) -> Result<PathBuf> {
     let worktree_git = worktree.join(".git").canonicalize().map_err(|error| {
         AppError::conflict(format!(
             "cannot canonicalize worktree Git link '{}': {error}",
@@ -1457,7 +1459,6 @@ fn registered_worktree_admin(common_dir: &Path, worktree: &Path) -> Result<PathB
         ))
     })?;
 
-    let index = registration_index(common_dir)?;
     match index
         .get(&worktree_git)
         .map(Vec::as_slice)
@@ -1475,9 +1476,7 @@ fn registered_worktree_admin(common_dir: &Path, worktree: &Path) -> Result<PathB
     }
 }
 
-fn registration_index(
-    common_dir: &Path,
-) -> Result<std::collections::HashMap<PathBuf, Vec<PathBuf>>> {
+fn registration_index(common_dir: &Path) -> Result<RegistrationIndex> {
     let admin_root = common_dir.join("worktrees");
     let canonical_admin_root = admin_root.canonicalize().map_err(|error| {
         AppError::conflict(format!(
@@ -1567,7 +1566,7 @@ impl WorktreeIdentity {
 /// the per-worktree admin linkage. This prevents an unrelated, nested, or
 /// symlink-aliased repository from receiving a merge or cleanup operation.
 pub fn capture_worktree_identity(repo: &RepoRoot, worktree: &Worktree) -> Result<WorktreeIdentity> {
-    verify_checkout(repo, worktree, RefCheck::Lifecycle)
+    verify_checkout(repo, worktree, RefCheck::Lifecycle, None)
 }
 
 /// Git already enumerated all admin backlinks for this snapshot. Inspect
@@ -1609,7 +1608,7 @@ pub fn verify_navigation(
     entries: &[Worktree],
 ) -> Result<()> {
     if layout.is_some() {
-        verify_checkout(repo, worktree, RefCheck::Navigation)?;
+        verify_checkout(repo, worktree, RefCheck::Navigation, None)?;
         return (Layout::read(repo)?.as_ref() == layout)
             .then_some(())
             .ok_or_else(|| AppError::conflict("external layout changed during navigation"));
@@ -1628,7 +1627,7 @@ pub fn verify_navigation(
         || !common.is_dir()
         || common.to_string_lossy().contains(['\n', '\r'])
     {
-        return verify_checkout(repo, worktree, RefCheck::Navigation).map(|_| ());
+        return verify_checkout(repo, worktree, RefCheck::Navigation, None).map(|_| ());
     }
     let invalid = || AppError::conflict("checkout does not match the selected Git registration");
     let common = common.canonicalize().map_err(|_| invalid())?;
@@ -1686,10 +1685,30 @@ fn checked_branch(path: &Path, mode: RefCheck) -> Option<String> {
     }
 }
 
+/// Shared only by the read-only prune preview. Execution builds a fresh
+/// index for every identity check, including checks under the lifecycle lock.
+pub(crate) struct PreviewRegistrations {
+    common_dir: PathBuf,
+    index: RegistrationIndex,
+}
+
+impl PreviewRegistrations {
+    pub(crate) fn read(repo: &RepoRoot) -> Result<Self> {
+        let common_dir = canonical_git_path(repo.as_ref(), "--git-common-dir")?;
+        let index = registration_index(&common_dir)?;
+        Ok(Self { common_dir, index })
+    }
+
+    pub(crate) fn verify(&self, repo: &RepoRoot, worktree: &Worktree) -> Result<WorktreeIdentity> {
+        verify_checkout(repo, worktree, RefCheck::Lifecycle, Some(self))
+    }
+}
+
 fn verify_checkout(
     repo: &RepoRoot,
     worktree: &Worktree,
     mode: RefCheck,
+    preview: Option<&PreviewRegistrations>,
 ) -> Result<WorktreeIdentity> {
     let path = &worktree.path;
     if has_symlink_component(path) {
@@ -1722,7 +1741,10 @@ fn verify_checkout(
         )));
     }
 
-    let common_dir = canonical_git_path(repo.as_ref(), "--git-common-dir")?;
+    let common_dir = match preview {
+        Some(snapshot) => snapshot.common_dir.clone(),
+        None => canonical_git_path(repo.as_ref(), "--git-common-dir")?,
+    };
     let worktree_common = canonical_git_path(path, "--git-common-dir")?;
     if worktree_common != common_dir {
         return Err(AppError::conflict(format!(
@@ -1761,7 +1783,10 @@ fn verify_checkout(
                 )));
             }
 
-            let admin_dir = registered_worktree_admin(&common_dir, path)?;
+            let admin_dir = match preview {
+                Some(snapshot) => registered_worktree_admin(&snapshot.index, path)?,
+                None => registered_worktree_admin(&registration_index(&common_dir)?, path)?,
+            };
             let actual_git_dir = canonical_git_path(path, "--git-dir")?;
             if actual_git_dir != admin_dir {
                 return Err(AppError::conflict(format!(
@@ -2487,6 +2512,24 @@ mod tests {
         assert!(preserved_branch_oid(&root, &branch)
             .expect("marker lookup should succeed")
             .is_none());
+    }
+
+    #[test]
+    fn preview_rechecks_admin_backlink_after_indexing() {
+        let repo = test_repo();
+        let root = repo_root(repo.path()).expect("resolve repository");
+        test_git(root.as_ref(), &["worktree", "add", "-b", "topic", "linked"]);
+        let entries = registration_snapshot(&root).expect("list worktrees");
+        let linked = entries
+            .iter()
+            .find(|wt| !wt.is_main)
+            .expect("linked checkout");
+        let preview = PreviewRegistrations::read(&root).expect("read index");
+        let identity = preview.verify(&root, linked).expect("initial identity");
+        let backlink = identity.admin_dir().join("gitdir");
+        fs::write(backlink, "missing").expect("replace backlink");
+        assert!(preview.verify(&root, linked).is_err());
+        assert!(capture_worktree_identity(&root, linked).is_err());
     }
 
     #[test]
