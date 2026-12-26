@@ -1849,11 +1849,21 @@ fn validate_operation_worktree(
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum PushCheck {
+    Reconcile,
+    VerifyPublication,
+}
+
 /// Reconcile effects that may have completed after the process lost the
 /// opportunity to persist its progress record. This only recognizes effects
 /// whose observable result is exactly the recorded intent; it never deletes a
 /// replacement worktree/branch and never treats a diverged remote as pushed.
-fn reconcile_operation_progress(repo: &RepoRoot, state: &mut MergeOperationState) -> Result<bool> {
+fn reconcile_operation_progress(
+    repo: &RepoRoot,
+    state: &mut MergeOperationState,
+    push_check: PushCheck,
+) -> Result<bool> {
     let mut changed = false;
 
     if state.phase != MergePhase::Committed {
@@ -1887,7 +1897,7 @@ fn reconcile_operation_progress(repo: &RepoRoot, state: &mut MergeOperationState
     if state.cleanup {
         changed |= reconcile_cleanup_progress(repo, state)?;
     }
-    if state.push && !state.progress.push_done {
+    if push_check == PushCheck::Reconcile && state.push && !state.progress.push_done {
         changed |= reconcile_push_progress(repo, state, &expected);
     }
 
@@ -2002,9 +2012,10 @@ fn inspect_operation_state(
     repo: &RepoRoot,
     state: &MergeOperationState,
     state_path: PathBuf,
+    push_check: PushCheck,
 ) -> Result<MergeOperationReport> {
     let mut reconciled = state.clone();
-    let _ = reconcile_operation_progress(repo, &mut reconciled)?;
+    let _ = reconcile_operation_progress(repo, &mut reconciled, push_check)?;
     let state = &reconciled;
     let mut report = operation_report_base(state, state_path.clone());
     let worktrees = git::list_worktrees_readonly(repo)?;
@@ -2188,11 +2199,17 @@ pub fn merge_operation_status(repo: &RepoRoot) -> Result<MergeOperationReport> {
         MergeOperationFile::Missing => no_operation_report(path),
         MergeOperationFile::Corrupt { path, reason } => corrupt_operation_report(path, reason),
         MergeOperationFile::Valid(state) => {
-            let report = inspect_operation_state(repo, &state, path)?;
-            if busy {
-                report
+            // The stricter publication check below already reads the live
+            // destination. Do not query it first during progress recovery.
+            let check = if !busy && state.phase == MergePhase::Committed && state.push {
+                PushCheck::VerifyPublication
             } else {
-                publication_status(repo, &state, report)
+                PushCheck::Reconcile
+            };
+            let report = inspect_operation_state(repo, &state, path, check)?;
+            match check {
+                PushCheck::VerifyPublication => publication_status(repo, &state, report),
+                PushCheck::Reconcile => report,
             }
         }
     };
@@ -3327,14 +3344,14 @@ pub fn merge_continue(repo: &RepoRoot) -> Result<MergeResult> {
         &state.destination_head,
     )?;
     recover_detached_destination_head(repo, &state, &lifecycle_lock)?;
-    if reconcile_operation_progress(repo, &mut state)? {
+    if reconcile_operation_progress(repo, &mut state, PushCheck::Reconcile)? {
         // A prior action or the commit itself may have completed before its
         // progress write. Persist reconciliation before taking another action.
         write_operation_state(repo, &mut state)?;
     }
     // We own the lifecycle lock. Inspect our validated state directly instead
     // of probing a second handle, which Windows correctly reports as busy.
-    let report = inspect_operation_state(repo, &state, state_path)?;
+    let report = inspect_operation_state(repo, &state, state_path, PushCheck::Reconcile)?;
     if matches!(report.state.as_str(), "stale" | "interrupted" | "corrupt") {
         return Err(operation_recovery_error(&report));
     }
@@ -3371,11 +3388,11 @@ pub fn merge_abort_operation(repo: &RepoRoot) -> Result<MergeOperationReport> {
         &state.destination_head,
     )?;
     recover_detached_destination_head(repo, &state, &lifecycle_lock)?;
-    if reconcile_operation_progress(repo, &mut state)? {
+    if reconcile_operation_progress(repo, &mut state, PushCheck::Reconcile)? {
         write_operation_state(repo, &mut state)?;
     }
     // Ownership is already established; the read-only probe is for observers.
-    let report = inspect_operation_state(repo, &state, state_path)?;
+    let report = inspect_operation_state(repo, &state, state_path, PushCheck::Reconcile)?;
     if matches!(report.state.as_str(), "stale" | "interrupted" | "corrupt") {
         return Err(operation_recovery_error(&report));
     }
