@@ -1886,3 +1886,77 @@ esac
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn materialize_preserves_ssh_login_and_port() {
+    let repo = fixtures::ClonedTestRepo::new();
+    let sha = git_output(&["rev-parse", "HEAD"], &repo.path());
+    let root = tempfile::tempdir().expect("root");
+    let workspace = root.path().join("checkout");
+    let mock = root.path().join("ssh");
+    std::fs::write(&mock, r#"
+case " $* " in
+  *" -p 2223 git@example.invalid git-upload-pack '/owner/repo.git' "*) exec git upload-pack "$MOCK_REPO" ;;
+  *) exit 42 ;;
+esac
+"#).expect("mock");
+    wt_core()
+        .env("GIT_SSH_COMMAND", "sh \"$MOCK_SSH\"")
+        .env("MOCK_SSH", mock)
+        .env("MOCK_REPO", repo.origin_path())
+        .env("GIT_SSH_VARIANT", "ssh")
+        .args([
+            "materialize",
+            "--repo-slug",
+            "owner/repo",
+            "--remote-url",
+            "ssh://git@example.invalid:2223/owner/repo.git",
+            "--ref",
+            "refs/heads/main",
+            "--sha",
+            &sha,
+            "--workspace-root",
+        ])
+        .arg(&workspace)
+        .assert()
+        .success();
+    assert_eq!(git_output(&["rev-parse", "HEAD"], &workspace), sha);
+}
+
+#[test]
+fn materialize_rejects_ambiguous_authorities_before_git() {
+    let root = tempfile::tempdir().expect("root");
+    for url in [
+        "ssh://git:secret@host/r",
+        "ssh://git%3Asecret@host/r",
+        "ssh://git%40host/r",
+        "ssh://git@@host/r",
+        "ssh://@host/r",
+        "ssh://-git@host/r",
+        "ssh://git@:2223/r",
+        "ssh://git@host:secret/r",
+        "ssh://git@host/r?token=secret",
+        "ssh://git?secret@host/r",
+        "http://git@host/r",
+        "https://git@host/r",
+        "git://git@host/r",
+    ] {
+        wt_core()
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .args([
+                "materialize",
+                "--repo-slug",
+                "owner/repo",
+                "--remote-url",
+                url,
+                "--sha",
+                "0123456789abcdef0123456789abcdef01234567",
+                "--workspace-root",
+            ])
+            .arg(root.path().join("checkout"))
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains("secret").not());
+    }
+}
