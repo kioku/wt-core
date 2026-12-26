@@ -1095,3 +1095,80 @@ fn prune_reports_blockers_separately_from_integration() {
     assert!(repo.path().join("dirty/new").exists());
     assert!(repo.path().join("locked/.git").exists());
 }
+
+fn check_prune_name_collision(target: &str, tag: &str, preserve: bool) {
+    let repo = fixtures::TestRepo::new();
+    let root = repo.path();
+    run_git(&["branch", "integration", "main"], &root);
+    run_git(
+        &["update-ref", "refs/remotes/origin/integration", "main"],
+        &root,
+    );
+    wt_core()
+        .current_dir(&root)
+        .args(["add", "topic"])
+        .assert()
+        .success();
+    let checkout = find_worktree_dir(&root, "topic");
+    commit_file(&checkout, "unique", "unique", "unique work");
+    let original = git_ref_hash(&root, "refs/heads/topic").expect("tip");
+    if preserve {
+        wt_core()
+            .current_dir(&root)
+            .args(["remove", "topic", "--keep-branch"])
+            .assert()
+            .success();
+    }
+    let shadow = if tag == "topic" {
+        "refs/heads/main"
+    } else {
+        "refs/heads/topic"
+    };
+    run_git(&["tag", tag, shadow], &root);
+    for execute in [false, true] {
+        let mut cmd = wt_core();
+        cmd.current_dir(&root)
+            .args(["prune", "--json", "--integrated-into", target]);
+        if execute {
+            cmd.arg("--execute");
+        }
+        let result = cmd.assert().success();
+        let data: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).expect("json");
+        if execute {
+            assert_eq!(data["pruned"], serde_json::json!([]));
+            assert_eq!(data["skipped"][0]["reason"], "not_integrated");
+        } else {
+            assert_eq!(data["prunable"], 0);
+            assert_eq!(data["worktrees"][0]["status"], "not_integrated");
+        }
+        assert_eq!(
+            git_ref_hash(&root, "refs/heads/topic").as_deref(),
+            Some(original.as_str())
+        );
+        if preserve {
+            assert_eq!(
+                git_ref_hash(&root, "refs/wt-core/preserved/topic").as_deref(),
+                Some(original.as_str())
+            );
+        } else {
+            assert!(checkout.join("unique").is_file());
+        }
+    }
+}
+
+#[test]
+fn prune_ignores_tag_shadowing_preserved_source() {
+    check_prune_name_collision("integration", "topic", true);
+}
+
+#[test]
+fn prune_ignores_tag_shadowing_local_target() {
+    check_prune_name_collision("integration", "integration", false);
+    check_prune_name_collision("refs/heads/integration", "integration", true);
+}
+
+#[test]
+fn prune_ignores_tag_shadowing_remote_target() {
+    check_prune_name_collision("origin/integration", "origin/integration", false);
+}

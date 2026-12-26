@@ -685,14 +685,14 @@ pub struct PruneExecuteResult {
 }
 
 /// Classify the integration status of a branch against the mainline.
-fn classify_integration(repo: &RepoRoot, branch: &str, mainline: &str) -> IntegrationStatus {
+fn classify_integration(repo: &RepoRoot, source_oid: &str, target_oid: &str) -> IntegrationStatus {
     // 1. Ancestry check (merge / fast-forward)
-    if git::is_ancestor(repo, branch, mainline) {
+    if git::is_ancestor(repo, source_oid, target_oid) {
         return IntegrationStatus::Integrated(IntegrationMethod::Merged);
     }
 
     // 2. Patch-id check (rebase merge)
-    if git::cherry(repo, mainline, branch) {
+    if git::cherry(repo, target_oid, source_oid) {
         return IntegrationStatus::Integrated(IntegrationMethod::Rebase);
     }
 
@@ -706,6 +706,9 @@ fn classify_integration(repo: &RepoRoot, branch: &str, mainline: &str) -> Integr
 #[derive(Debug, Clone)]
 struct IntegrationTarget {
     revision: String,
+    // Use the display name only for reporting. A short ref can resolve
+    // to a same-named tag during ancestry and patch comparisons.
+    commit: String,
     protected_branches: HashSet<String>,
     force_branch_delete: bool,
 }
@@ -716,22 +719,14 @@ impl IntegrationTarget {
     }
 }
 
-fn local_branch_revision(repo: &RepoRoot, revision: &str) -> Option<String> {
-    if let Some(branch) = revision.strip_prefix("refs/heads/") {
-        let branch_name = BranchName::new(branch);
-        return git::branch_exists(repo, &branch_name).then_some(branch.to_string());
-    }
-
-    if revision == "HEAD" {
-        return git::current_branch(repo);
-    }
-
-    if revision.starts_with("refs/") {
-        return None;
-    }
-
-    let branch_name = BranchName::new(revision);
-    git::branch_exists(repo, &branch_name).then_some(revision.to_string())
+fn local_branch_revision(repo: &RepoRoot, revision: &str) -> Option<(String, String)> {
+    let branch = match revision {
+        "HEAD" => git::current_branch(repo)?,
+        name if name.starts_with("refs/") => name.strip_prefix("refs/heads/")?.to_owned(),
+        name => name.to_owned(),
+    };
+    let commit = git::branch_oid(repo, &BranchName::new(&branch))?;
+    Some((branch, commit))
 }
 
 fn resolve_integration_target(
@@ -745,21 +740,23 @@ fn resolve_integration_target(
         None => git::resolve_mainline(repo)?,
     };
 
-    if let Some(branch) = local_branch_revision(repo, &requested) {
+    if let Some((branch, commit)) = local_branch_revision(repo, &requested) {
         let force_branch_delete = git::current_branch(repo).as_deref() != Some(branch.as_str());
         return Ok(IntegrationTarget {
             revision: branch.clone(),
+            commit,
             protected_branches: [branch].into_iter().collect(),
             force_branch_delete,
         });
     }
 
     if let Some(remote) = git::remote_branch_revision(repo, &requested) {
-        let commit = git::resolve_commit(repo, &requested)?;
+        let commit = git::resolve_commit(repo, &format!("refs/remotes/{remote}"))?;
         let mut protected_branches = git::local_branches_at_oid(repo, &commit)?;
         protected_branches.extend(git::local_branch_for_remote(repo, &remote));
         return Ok(IntegrationTarget {
             revision: remote,
+            commit,
             protected_branches,
             force_branch_delete: true,
         });
@@ -771,6 +768,7 @@ fn resolve_integration_target(
     Ok(IntegrationTarget {
         revision: commit.clone(),
         protected_branches: git::local_branches_at_oid(repo, &commit)?,
+        commit,
         force_branch_delete: true,
     })
 }
@@ -863,7 +861,7 @@ fn prune_dry_run_inner(
         }
 
         let status = match &wt.branch {
-            Some(branch) => classify_integration(repo, branch, &mainline),
+            Some(_) => classify_integration(repo, &wt.commit, &target.commit),
             None => IntegrationStatus::NoBranch,
         };
 
@@ -906,7 +904,7 @@ fn prune_dry_run_inner(
 
         entries.push(WorktreePruneEntry {
             blocker: None,
-            status: classify_integration(repo, &preserved.name, &mainline),
+            status: classify_integration(repo, &preserved.oid, &target.commit),
             branch: Some(preserved.name),
             path: None,
             planned_branch_oid: Some(preserved.oid.clone()),
