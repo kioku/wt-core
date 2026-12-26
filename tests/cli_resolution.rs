@@ -270,3 +270,36 @@ fn inventory_distinguishes_locked_missing_and_detached_registrations() {
             && d["next_action"] == "inspect_registration"
             && d["path"].is_string()));
 }
+
+#[test]
+fn shared_tips_require_only_one_stats_comparison() {
+    let repo = linked();
+    for i in 0..6 {
+        run_git(
+            &[
+                "worktree",
+                "add",
+                "-b",
+                &format!("other-{i}"),
+                &format!("tree-{i}"),
+            ],
+            &repo.path(),
+        );
+    }
+    let trace = repo.path().join("trace");
+    Command::new(assert_cmd::cargo_bin!("wt-core"))
+        .current_dir(repo.path())
+        .env("GIT_TRACE2_EVENT", &trace)
+        .args(["list", "--stats", "--json"])
+        .assert()
+        .success();
+    let events = fs::read_to_string(trace).expect("Git trace");
+    for name in ["rev-list", "diff"] {
+        let count = events
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|e| e["event"] == "start" && e["argv"][1] == name)
+            .count();
+        assert_eq!(count, 1, "unexpected {name} calls");
+    }
+}

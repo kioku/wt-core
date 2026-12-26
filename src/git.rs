@@ -1331,10 +1331,9 @@ pub fn worktree_stats(
     repo: &RepoRoot,
     base: &str,
     reference: &str,
-    branch: &str,
+    tip: &str,
 ) -> Result<WorktreeStats> {
-    let branch_ref = format!("refs/heads/{branch}");
-    let range = format!("{reference}...{branch_ref}");
+    let range = format!("{reference}...{tip}");
     let (commits_behind, commits_ahead) = rev_list_counts(repo, &range)?;
     let (files_changed, insertions, deletions) = diff_numstat(repo, &range)?;
 

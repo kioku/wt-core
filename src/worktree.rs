@@ -1235,7 +1235,7 @@ fn doctor_listing_error(path: &Path, error: &std::io::Error) -> Diagnostic {
 fn doctor_directory_entry(
     entry: std::io::Result<std::fs::DirEntry>,
     directory: &Path,
-    managed_paths: &[&PathBuf],
+    managed_paths: &HashSet<&Path>,
 ) -> Option<Diagnostic> {
     let entry = match entry {
         Ok(entry) => entry,
@@ -1243,7 +1243,7 @@ fn doctor_directory_entry(
     };
     let path = entry.path();
     match entry.file_type() {
-        Ok(kind) if kind.is_dir() && !managed_paths.contains(&&path) => Some(Diagnostic {
+        Ok(kind) if kind.is_dir() && !managed_paths.contains(path.as_path()) => Some(Diagnostic {
             reason: "unregistered_directory",
             path: Some(path.clone()),
             next_action: Some("inspect_directory"),
@@ -1261,7 +1261,7 @@ pub fn doctor(repo: &RepoRoot) -> Result<Vec<Diagnostic>> {
 
     // Always inspect registrations, including worktrees outside .worktrees.
     let (worktrees, _) = git::navigation_entries(repo, true)?;
-    let managed_paths: Vec<_> = worktrees.iter().map(|wt| &wt.path).collect();
+    let managed_paths: HashSet<_> = worktrees.iter().map(|wt| wt.path.as_path()).collect();
     let wt_dir = worktrees_dir(repo)?;
     match std::fs::read_dir(&wt_dir) {
         Ok(entries) => {
@@ -3669,7 +3669,7 @@ mod tests {
             std::io::ErrorKind::PermissionDenied,
             "synthetic iterator failure",
         );
-        let diagnostic = doctor_directory_entry(Err(error), Path::new("managed"), &[])
+        let diagnostic = doctor_directory_entry(Err(error), Path::new("managed"), &HashSet::new())
             .expect("iterator failure must be reported");
         assert!(matches!(diagnostic.level, DiagLevel::Error));
         assert!(diagnostic.message.contains("synthetic iterator failure"));
