@@ -19,6 +19,20 @@ cd $"($work)/repo"
 ^git commit --allow-empty -m "initial" o+e>| ignore
 
 print "Running nu binding tests..."
+# A sibling with the trimmed name must never be selected.
+let spaced = ($work | path join "checkout ")
+let sibling = ($work | path join "checkout")
+^git worktree add -q -b spaced $spaced
+^git worktree add -q -b sibling $sibling
+wt go spaced
+if (^git symbolic-ref HEAD | str trim) != "refs/heads/spaced" {
+    fail "wt go: entered the wrong checkout after trimming its path"
+}
+pass "wt go: preserves trailing spaces in checkout paths"
+cd $"($work)/repo"
+^git worktree remove $spaced
+^git worktree remove $sibling
+
 
 # ── wt / wt --help ───────────────────────────────────────────────────
 let root_output = (wt)

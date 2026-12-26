@@ -145,7 +145,7 @@ export def --env "wt add" [
     } else {
         mut args = (build-args ["add" $branch] $repo false true)
         if $base != null { $args = ($args | append ["--base" $base]) }
-        let target = (^wt-core ...$args | str trim)
+        let target = (^wt-core ...$args | str replace --regex '\r?\n$' '')
         cd $target
     }
 }
@@ -169,7 +169,7 @@ export def --env "wt go" [
         # --print-cd-path works with the interactive picker:
         # the picker UI renders on stderr/tty, the path goes to stdout.
         let full_args = (build-args $args $repo false true)
-        let target = (^wt-core ...$full_args | str trim)
+        let target = (^wt-core ...$full_args | str replace --regex '\r?\n$' '')
         cd $target
     }
 }
