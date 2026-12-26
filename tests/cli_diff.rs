@@ -529,3 +529,22 @@ fn diff_rejects_against_with_dirty_mode() {
             "--against can only be used with branch-vs-mainline diffs",
         ));
 }
+
+#[test]
+fn dirty_diff_refuses_replaced_checkout_before_tool_selection() {
+    let repo = fixtures::TestRepo::new();
+    fixtures::run_git(&["worktree", "add", "-b", "topic", "linked"], &repo.path());
+    let path = repo.path().join("linked");
+    std::fs::rename(&path, repo.path().join("original")).expect("move checkout");
+    fixtures::run_git(&["init", "-b", "other", "linked"], &repo.path());
+    for mode in ["--dirty", "--staged", "--unstaged"] {
+        for preview in [true, false] {
+            let mut cmd = wt_core();
+            cmd.current_dir(repo.path()).args(["diff", "topic", mode]);
+            if preview {
+                cmd.arg("--dry-run");
+            }
+            cmd.assert().code(5);
+        }
+    }
+}
