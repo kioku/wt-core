@@ -213,6 +213,10 @@ pub enum Command {
         )]
         abort: bool,
 
+        /// Retire the verified published journal without pushing or cleaning up
+        #[arg(long, value_name="OPERATION", conflicts_with_all=["branch","into","status","inspect","continue_merge","abort","push","no_cleanup","print_paths","print_paths_v2","navigation_file"])]
+        finish: Option<String>,
+
         /// Push the target branch to origin after successful merge
         #[arg(long)]
         push: bool,

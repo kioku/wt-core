@@ -204,7 +204,7 @@ function wt --description "Git worktree manager"
             # source cleanup, so consume the navigation side channel even in
             # its lifecycle output modes.
             for arg in $argv
-                if test "$arg" = "--status" -o "$arg" = "--abort"
+                if contains -- "$arg" --status --abort --finish; or string match -q -- "--finish=*" "$arg"
                     wt-core merge $argv
                     return $status
                 else if test "$arg" = "--continue"

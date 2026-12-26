@@ -1744,8 +1744,44 @@ pub fn merge_result_head(
 /// Read the authoritative remote branch head without changing local refs.
 pub fn remote_branch_head(repo: &RepoRoot, branch: &str) -> Result<Option<String>> {
     let reference = format!("refs/heads/{branch}");
-    let output = git(&["ls-remote", "origin", &reference], repo.as_ref())?;
-    Ok(output.split_whitespace().next().map(str::to_string))
+    // A fetch mirror cannot attest to a different push destination.
+    let fetch = git(&["remote", "get-url", "--all", "origin"], repo.as_ref())?;
+    let push = git(
+        &["remote", "get-url", "--push", "--all", "origin"],
+        repo.as_ref(),
+    )?;
+    if fetch != push || fetch.lines().count() != 1 {
+        return Ok(None);
+    }
+    let output = git(
+        &["ls-remote", "--refs", "origin", &reference],
+        repo.as_ref(),
+    )?;
+    // ls-remote patterns can also match a suffix of an unrelated ref.
+    Ok(output
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .find(|(oid, name)| *name == reference && full_oid(oid))
+        .map(|(oid, _)| oid.to_string()))
+}
+
+pub fn full_oid(oid: &str) -> bool {
+    matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub fn contains_commit(repo: &RepoRoot, commit: &str, tip: &str) -> bool {
+    full_oid(commit)
+        && full_oid(tip)
+        && git_success(
+            &[
+                "--no-replace-objects",
+                "merge-base",
+                "--is-ancestor",
+                commit,
+                tip,
+            ],
+            repo.as_ref(),
+        )
 }
 
 /// Return the source commit recorded by Git for an in-progress merge.

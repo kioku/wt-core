@@ -4104,3 +4104,65 @@ fn setup_repo_with_upstream() -> (fixtures::TestRepo, tempfile::TempDir) {
 
     (repo, upstream)
 }
+
+#[test]
+fn finish_requires_current_publication_and_keeps_source() {
+    let (repo, upstream) = setup_repo_with_upstream();
+    let dir = repo.path();
+    let source = create_conflicted_merge_at(&dir, "feature/recover", false, true);
+    std::fs::write(dir.join("shared.txt"), "resolved\n").expect("resolve");
+    run_git(&["add", "shared.txt"], &dir);
+    run_git(&["worktree", "lock", source.to_str().expect("path")], &dir);
+    let merge = |args: &[&str]| {
+        let mut cmd = wt_core();
+        cmd.current_dir(&dir).arg("merge").args(args).arg("--json");
+        cmd
+    };
+    merge(&["--continue"]).assert().success();
+    let path = dir.join(".git/wt-core/merge-operation.json");
+    let original = std::fs::read(&path).expect("pending cleanup");
+    let state: serde_json::Value = serde_json::from_slice(&original).expect("state");
+    assert_eq!(state["phase"], "committed");
+    assert_eq!(state["push_done"], false);
+    let key = format!(
+        "{}-{}",
+        state["operation_id"].as_str().expect("id"),
+        state["generation"]
+    );
+    let old = git_rev_parse(upstream.path(), "main");
+    commit_file(&dir, "later", "later", "later");
+    merge(&["--finish", &key]).assert().code(5);
+    run_git(&["push", "origin", "main"], &dir);
+    commit_file(&dir, "local", "local", "local");
+    let status = merge(&["--status"]).assert().success();
+    let report: serde_json::Value =
+        serde_json::from_slice(&status.get_output().stdout).expect("status");
+    assert_eq!(report["state"], "published");
+    assert!(report["recovery"]
+        .as_str()
+        .expect("guide")
+        .contains(&format!("--finish {key}")));
+    merge(&["--finish", "other"]).assert().code(5);
+    merge(&["--continue"]).assert().code(5);
+    run_git(&["config", "remote.origin.pushurl", "missing.git"], &dir);
+    merge(&["--finish", &key]).assert().code(5);
+    run_git(&["config", "--unset", "remote.origin.pushurl"], &dir);
+    let local = git_rev_parse(&dir, "HEAD");
+    run_git(&["update-ref", "refs/heads/main", &old], &dir);
+    merge(&["--finish", &key]).assert().code(5);
+    run_git(&["update-ref", "refs/heads/main", &local], &dir);
+    run_git(&["update-ref", "refs/heads/main", &old], upstream.path());
+    merge(&["--finish", &key]).assert().code(5);
+    run_git(
+        &["push", "origin", "HEAD:refs/heads/other/refs/heads/main"],
+        &dir,
+    );
+    run_git(&["update-ref", "-d", "refs/heads/main"], upstream.path());
+    merge(&["--finish", &key]).assert().code(5);
+    assert_eq!(std::fs::read(&path).expect("unchanged"), original);
+    run_git(&["push", "origin", "main"], &dir);
+    merge(&["--finish", &key]).assert().success();
+    assert!(!path.exists());
+    assert!(source.join("shared.txt").exists());
+    assert_branch_exists(&dir, "feature/recover");
+}

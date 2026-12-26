@@ -176,7 +176,7 @@ wt() {
             # its lifecycle output modes.
             for arg in "$@"; do
                 case "$arg" in
-                    --status|--abort)
+                    --status|--abort|--finish|--finish=*)
                         wt-core merge "$@"
                         return $?
                         ;;

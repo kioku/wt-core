@@ -215,13 +215,24 @@ wt merge --abort               # git merge --abort, then clear matching state
 ```
 
 `--status --json` reports `state`, `unresolved_paths`, `pending_actions`, and
-`recovery` (when state is stale, interrupted, or corrupt). A continuation hook
+`recovery` when guidance is available. A continuation hook
 failure preserves the merge and state for retry. Cleanup and push failures are
 reported as warnings and leave committed operation state so `--continue` can
 retry them; pushes never force-update a remote. If worktree registration
 identity, branch heads, or Git's merge marker no longer match the record,
 wt-core refuses mutation and prints recovery guidance rather than selecting a
 replacement by branch name.
+
+For a committed operation with push intent, `wt merge --status` can report
+`published` even after the destination advances. It checks the recorded merge
+against both the local destination and the live branch on origin. If the
+remote history is unavailable locally, fetch it and check again. A different
+push URL, missing branch or inconclusive result leaves the journal in place.
+
+To keep the source and skip any remaining cleanup, run the exact
+`wt merge --finish <OPERATION>` command shown by status. It rechecks publication
+under the lifecycle lock and retires only that journal generation. It never
+pushes or removes a worktree or branch.
 
 Only one mutating merge lifecycle may own a repository at a time. An
 OS-backed lock is held from preflight through Git subprocess finalization and

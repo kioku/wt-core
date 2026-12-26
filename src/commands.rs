@@ -97,6 +97,7 @@ pub fn run(cli: Cli) -> Result<RunOutcome> {
             status,
             continue_merge,
             abort,
+            finish,
             push,
             no_cleanup,
             repo,
@@ -111,6 +112,7 @@ pub fn run(cli: Cli) -> Result<RunOutcome> {
             status,
             continue_merge,
             abort,
+            finish,
             push,
             no_cleanup,
             repo,
@@ -1214,6 +1216,7 @@ struct MergeCommandOptions {
     status: bool,
     continue_merge: bool,
     abort: bool,
+    finish: Option<String>,
     push: bool,
     no_cleanup: bool,
     repo: Option<PathBuf>,
@@ -1229,6 +1232,7 @@ fn cmd_merge(options: MergeCommandOptions) -> Result<()> {
         status,
         continue_merge,
         abort,
+        finish,
         push,
         no_cleanup,
         repo: repo_path,
@@ -1239,6 +1243,24 @@ fn cmd_merge(options: MergeCommandOptions) -> Result<()> {
 
     if status {
         return cmd_merge_status(&repo, fmt);
+    }
+    if let Some(key) = finish {
+        let report = match worktree::finish_published_merge(&repo, &key) {
+            Ok(report) => report,
+            Err(error) => return print_operation_error(&repo, fmt, &error),
+        };
+        let message = "retired published merge journal without changing the source".to_string();
+        return match fmt {
+            MergeFormat::Json => print_json(&JsonMergeOperationResponse {
+                ok: true,
+                message,
+                operation: json_merge_operation(&report),
+            }),
+            _ => {
+                println!("{message}");
+                Ok(())
+            }
+        };
     }
     if abort {
         return cmd_merge_abort(&repo, fmt);
