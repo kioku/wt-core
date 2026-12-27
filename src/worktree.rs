@@ -357,6 +357,13 @@ fn reuse_checkout(repo: &RepoRoot, branch: &BranchName, expected: &Path) -> Resu
             AppError::conflict(format!("cannot reuse checkout: {reason}")).with_reason(reason),
         );
     }
+    if let Some(entry) = symlinks::incomplete_link(repo, expected) {
+        return Err(AppError::conflict(format!(
+            "cannot reuse checkout: inspect and restore configured link '{}' before retrying",
+            entry.display()
+        ))
+        .with_reason("setup_incomplete"));
+    }
     let tracking = git::branch_upstream(expected, branch.as_str())?.is_some();
     if git::capture_worktree_identity(repo, checkout)? != identity {
         return Err(

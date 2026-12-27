@@ -326,10 +326,12 @@ pub struct SymlinkReport {
     pub skipped: Vec<(PathBuf, String)>,
 }
 
-/// Run the full symlink pipeline: load config, resolve, create.
-///
-/// Returns `None` when no config file exists (feature not configured).
-pub fn apply_symlinks(repo: &RepoRoot, worktree_path: &Path) -> Option<SymlinkReport> {
+struct LinkPlan {
+    entries: Vec<PathBuf>,
+    skipped: Vec<(PathBuf, String)>,
+}
+
+fn link_plan(repo: &RepoRoot) -> Option<LinkPlan> {
     let patterns = load_config(repo);
     if patterns.is_empty() {
         return None;
@@ -348,6 +350,30 @@ pub fn apply_symlinks(repo: &RepoRoot, worktree_path: &Path) -> Option<SymlinkRe
         (entries, Vec::new())
     };
     skipped.extend(expanded_skipped);
+    Some(LinkPlan { entries, skipped })
+}
+
+/// Reuse never replays setup or replaces existing files.
+pub fn incomplete_link(repo: &RepoRoot, checkout: &Path) -> Option<PathBuf> {
+    link_plan(repo)?.entries.into_iter().find(|entry| {
+        let link = checkout.join(entry);
+        let source = repo.as_ref().join(entry);
+        !link.is_symlink()
+            || !matches!(
+                (link.canonicalize(), source.canonicalize()),
+                (Ok(actual), Ok(expected)) if actual == expected
+            )
+    })
+}
+
+/// Run the full symlink pipeline: load config, resolve, create.
+///
+/// Returns `None` when no config file exists (feature not configured).
+pub fn apply_symlinks(repo: &RepoRoot, worktree_path: &Path) -> Option<SymlinkReport> {
+    let LinkPlan {
+        entries,
+        mut skipped,
+    } = link_plan(repo)?;
     let outcomes = create_symlinks(repo, worktree_path, &entries);
 
     let mut created = Vec::new();
