@@ -16,6 +16,12 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
+    /// Describe supported commands, options and machine output
+    Capabilities {
+        /// Emit the machine-readable command inventory
+        #[arg(long)]
+        json: bool,
+    },
     /// List all worktrees in the repository
     List {
         /// Repository path (defaults to current directory)

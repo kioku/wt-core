@@ -491,7 +491,15 @@ be started.
 Application failures in JSON mode produce one stdout response. Existing command
 error schemas take precedence; otherwise the fallback contains `ok: false`,
 `message`, and the stable numeric `exit_code`. Human stderr diagnostics remain.
-Argument-parse errors remain native Clap errors, and `exec` retains its native
+Use `wt-core capabilities --json` to discover the schema version, visible long
+options and JSON stream for each command. Schema version 1 allows additive
+fields. Fallback errors include a stable `reason` such as `branch_exists`,
+`checkout_missing`, `worktree_not_found` or `identity_mismatch`. Treat unfamiliar
+reasons as failures and inspect the message before retrying.
+
+With a command followed by `--json`, parse failures also produce
+`invalid_arguments` on stdout and retain the parser exit code. Help and
+version output remain human readable. The `exec` command retains its native
 child streams and stderr-only metadata contract.
 
 JSON envelope example (`add`, `go`, `remove`):

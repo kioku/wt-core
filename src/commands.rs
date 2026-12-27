@@ -31,6 +31,7 @@ pub enum RunOutcome {
 
 pub fn run(cli: Cli) -> Result<RunOutcome> {
     match cli.command {
+        Command::Capabilities { json } => success(capabilities(json)),
         Command::List {
             repo,
             json,
@@ -809,6 +810,7 @@ impl ExecMetadata {
         match self.emit(&value) {
             Ok(()) => error,
             Err(write_error) => AppError {
+                reason: error.reason,
                 code: error.code,
                 message: format!("{}; {}", error.message, write_error.message),
             },
@@ -1625,6 +1627,7 @@ fn print_operation_error(
         })?;
     }
     Err(AppError {
+        reason: error.reason,
         code: error.code,
         message: error.message.clone(),
     })
@@ -2279,5 +2282,41 @@ fn cmd_doctor(repo: Option<PathBuf>, fmt: StatusFormat) -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+fn capabilities(json: bool) -> Result<()> {
+    use clap::CommandFactory;
+    let mut cli = Cli::command();
+    cli.build();
+    let mut commands = serde_json::Map::new();
+    for command in cli.get_subcommands().filter(|c| c.get_name() != "help") {
+        let options: Vec<_> = command
+            .get_arguments()
+            .filter(|a| !a.is_hide_set())
+            .filter_map(|a| a.get_long())
+            .map(|name| format!("--{name}"))
+            .collect();
+        let stream = match command.get_name() {
+            "exec" => "stderr",
+            _ if options.iter().any(|o| o == "--json") => "stdout",
+            _ => "none",
+        };
+        commands.insert(
+            command.get_name().to_owned(),
+            serde_json::json!({
+                "options": options, "json_stream": stream
+            }),
+        );
+    }
+    if json {
+        return print_json(&serde_json::json!({
+            "ok": true, "version": env!("CARGO_PKG_VERSION"), "schema_version": 1, "commands": commands
+        }));
+    }
+    println!(
+        "Available commands: {}",
+        commands.keys().cloned().collect::<Vec<_>>().join(", ")
+    );
     Ok(())
 }

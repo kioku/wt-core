@@ -147,6 +147,10 @@ fn classify_git_error(msg: String) -> AppError {
         return AppError::not_a_repo(msg);
     }
 
+    if lower.contains("modified or untracked files") {
+        return AppError::conflict(msg).with_reason("dirty");
+    }
+
     if lower.contains("unmerged")
         || lower.contains("modified")
         || lower.contains("dirty")

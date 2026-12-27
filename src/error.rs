@@ -30,13 +30,20 @@ impl From<ExitCode> for process::ExitCode {
 /// Application-level error with a stable exit code.
 #[derive(Debug)]
 pub struct AppError {
+    pub reason: &'static str,
     pub code: ExitCode,
     pub message: String,
 }
 
 impl AppError {
+    pub fn with_reason(mut self, reason: &'static str) -> Self {
+        self.reason = reason;
+        self
+    }
+
     pub fn usage(msg: impl Into<String>) -> Self {
         Self {
+            reason: "invalid_request",
             code: ExitCode::Usage,
             message: msg.into(),
         }
@@ -44,6 +51,7 @@ impl AppError {
 
     pub fn git(msg: impl Into<String>) -> Self {
         Self {
+            reason: "git_error",
             code: ExitCode::Git,
             message: msg.into(),
         }
@@ -51,6 +59,7 @@ impl AppError {
 
     pub fn not_a_repo(msg: impl Into<String>) -> Self {
         Self {
+            reason: "not_a_repository",
             code: ExitCode::NotARepo,
             message: msg.into(),
         }
@@ -58,6 +67,7 @@ impl AppError {
 
     pub fn invariant(msg: impl Into<String>) -> Self {
         Self {
+            reason: "invariant_violation",
             code: ExitCode::Invariant,
             message: msg.into(),
         }
@@ -65,6 +75,7 @@ impl AppError {
 
     pub fn conflict(msg: impl Into<String>) -> Self {
         Self {
+            reason: "state_conflict",
             code: ExitCode::Conflict,
             message: msg.into(),
         }

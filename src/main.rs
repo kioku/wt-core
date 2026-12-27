@@ -26,10 +26,20 @@ fn main() -> process::ExitCode {
             }
         }
     }
-    let cli = cli::Cli::parse();
+    let cli = cli::Cli::try_parse().unwrap_or_else(|error| {
+        if error.use_stderr() && requests_json_errors() {
+            let response = serde_json::json!({
+                "ok": false, "reason": "invalid_arguments",
+                "message": error.to_string(), "exit_code": error.exit_code()
+            });
+            output::print_json(&response).unwrap_or_else(|e| eprintln!("error: {e}"));
+        }
+        error.exit()
+    });
 
     let json = match &cli.command {
-        cli::Command::List { json, .. }
+        cli::Command::Capabilities { json }
+        | cli::Command::List { json, .. }
         | cli::Command::Add { json, .. }
         | cli::Command::Go { json, .. }
         | cli::Command::Remove { json, .. }
@@ -47,7 +57,7 @@ fn main() -> process::ExitCode {
         Err(e) => {
             if json && !output::json_response_written() {
                 let response = serde_json::json!({
-                    "ok": false, "message": e.message, "exit_code": e.code as u8,
+                    "ok": false, "reason": e.reason, "message": e.message, "exit_code": e.code as u8,
                 });
                 output::print_json(&response).unwrap_or_else(|error| eprintln!("error: {error}"));
             }
@@ -55,4 +65,15 @@ fn main() -> process::ExitCode {
             e.code.into()
         }
     }
+}
+
+fn requests_json_errors() -> bool {
+    let mut args = std::env::args_os().skip(1);
+    let Some(command) = args.next() else {
+        return false;
+    };
+    command != "exec"
+        && args
+            .take_while(|arg| arg != "--")
+            .any(|arg| arg == "--json")
 }
