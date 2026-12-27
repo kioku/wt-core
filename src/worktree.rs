@@ -2682,8 +2682,12 @@ fn merge_preflight_inner(
     let source_was_merged = git::is_ancestor(repo, &source_wt.commit, &destination_wt.commit);
     let source_patch_equivalent =
         git::patch_equivalent(repo, &destination_wt.commit, &source_wt.commit);
-    let reverted_commit =
-        git::reverted_source_commit(&destination.path, &source_wt.commit, &destination_wt.commit)?;
+    let reverted_commit = git::reverted_source_commit(
+        &destination.path,
+        &source_wt.commit,
+        &destination_wt.commit,
+        source_was_merged,
+    )?;
     let source_was_reverted = reverted_commit.is_some();
     let source_history = if source_was_reverted {
         SourceHistory::MergedThenReverted

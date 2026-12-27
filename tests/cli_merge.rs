@@ -4297,3 +4297,50 @@ PATH="$ORIGINAL_PATH" exec git "$@"
         .success()
         .stdout(predicates::str::contains("\"state\":\"published\""));
 }
+
+#[test]
+fn inspect_recognizes_reverts_before_later_commits() {
+    check_older_revert("sha1");
+}
+
+#[test]
+fn inspect_recognizes_reverts_with_long_object_ids() {
+    check_older_revert("sha256");
+}
+
+fn check_older_revert(format: &str) {
+    let dir = tempfile::tempdir().expect("repository");
+    let path = dir.path();
+    run_git(
+        &["init", "-b", "main", &format!("--object-format={format}")],
+        path,
+    );
+    run_git(&["config", "user.name", "Test"], path);
+    run_git(&["config", "user.email", "test@example.invalid"], path);
+    commit_file(path, "base", "base", "initial");
+    run_git(&["worktree", "add", "-b", "topic", "linked"], path);
+    commit_file(&path.join("linked"), "feature", "unique", "change");
+    run_git(&["merge", "--no-ff", "topic", "-m", "merge"], path);
+    let merged = git_rev_parse(path, "HEAD");
+    run_git(&["revert", "--no-edit", "-m", "1", "HEAD"], path);
+    commit_file(path, "other", "different", "unrelated");
+    run_git(&["revert", "--no-edit", "HEAD"], path);
+    let trace = path.join(".git/events");
+    let output = wt_core()
+        .current_dir(path)
+        .env("GIT_TRACE2_EVENT", &trace)
+        .args(["merge", "topic", "--inspect", "--json"])
+        .assert()
+        .success();
+    let data: serde_json::Value =
+        serde_json::from_slice(&output.get_output().stdout).expect("preflight");
+    assert_eq!(data["preflight"]["source_history"], "merged_then_reverted");
+    assert_eq!(data["preflight"]["reverted_commit"], merged);
+    let events = std::fs::read_to_string(trace).expect("trace");
+    let patches = events
+        .lines()
+        .filter_map(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        .filter(|e| e["event"] == "start" && e["argv"][1] == "patch-id")
+        .count();
+    assert_eq!(patches, 2, "only validate the relevant inverse patch");
+}
