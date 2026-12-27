@@ -50,6 +50,17 @@ these conventions upfront makes everything else predictable.
 
 ## Commands
 
+In scripts and fresh shells, call the installed `wt-core` binary directly.
+The `wt` examples below assume the [shell binding](#shell-integration) is
+loaded. Use the binding when you want to change the current shell's directory.
+
+```sh
+wt-core capabilities --json
+wt-core list --json --non-interactive
+# Run a command in an existing worktree for the topic branch
+wt-core exec topic -- git status --short
+```
+
 ```
 wt add <branch> [--base <rev>]         Create a worktree and branch
 wt go [<branch>] [-i]                  Switch to an existing worktree
