@@ -361,7 +361,7 @@ fn reuse_checkout(repo: &RepoRoot, branch: &BranchName, expected: &Path) -> Resu
     }
     Ok(AddResult {
         reused: true,
-        worktree_path: checkout.path.clone(),
+        worktree_path: expected.to_path_buf(),
         branch: branch.clone(),
         repo_root: repo.to_path_buf(),
         tracking,
