@@ -37,6 +37,7 @@ fn main() -> process::ExitCode {
         error.exit()
     });
 
+    git::configure(cli.non_interactive, cli.remote_timeout_ms);
     let json = match &cli.command {
         cli::Command::Capabilities { json }
         | cli::Command::List { json, .. }
@@ -68,12 +69,15 @@ fn main() -> process::ExitCode {
 }
 
 fn requests_json_errors() -> bool {
-    let mut args = std::env::args_os().skip(1);
-    let Some(command) = args.next() else {
-        return false;
-    };
-    command != "exec"
-        && args
-            .take_while(|arg| arg != "--")
-            .any(|arg| arg == "--json")
+    let mut args = std::env::args_os().skip(1).take_while(|arg| arg != "--");
+    while let Some(arg) = args.next() {
+        if arg == "--remote-timeout-ms" {
+            args.next();
+            continue;
+        }
+        if !arg.to_string_lossy().starts_with('-') {
+            return arg != "exec" && args.any(|arg| arg == "--json");
+        }
+    }
+    false
 }

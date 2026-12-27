@@ -10,6 +10,14 @@ use clap::{Parser, Subcommand, ValueEnum};
     about = "Portable Git worktree lifecycle manager"
 )]
 pub struct Cli {
+    /// Disable interactive selection and internal Git credential prompts
+    #[arg(long, global = true)]
+    pub non_interactive: bool,
+
+    /// Limit each read-only ls-remote publication probe in milliseconds
+    #[arg(long, global = true, value_parser = clap::value_parser!(u64).range(1..))]
+    pub remote_timeout_ms: Option<u64>,
+
     #[command(subcommand)]
     pub command: Command,
 }
