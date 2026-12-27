@@ -400,3 +400,42 @@ fn listing_external_siblings_has_a_bounded_git_invocation_count() {
     fs::copy(f.main.path().join(".git/HEAD"), f.old.join(".git")).expect("replace link");
     f.cmd().args(["list", "--json"]).assert().code(5);
 }
+
+#[test]
+fn targeted_remove_checks_siblings_without_per_checkout_git_calls() {
+    let f = Moved::new();
+    let remove = |branch: &str| {
+        let trace = f.outside.path().join(branch);
+        f.cmd()
+            .env("GIT_TRACE2_EVENT", &trace)
+            .args(["remove", branch])
+            .assert()
+            .success();
+        fs::read_to_string(trace)
+            .expect("trace")
+            .lines()
+            .filter(|line| {
+                serde_json::from_str::<serde_json::Value>(line).expect("event")["event"] == "start"
+            })
+            .count()
+    };
+    add(&f.main.path(), "first");
+    let before = remove("first");
+    for branch in ["second", "third", "fourth"] {
+        add(&f.main.path(), branch);
+    }
+    let target = add(&f.main.path(), "target");
+    assert!(before > 0);
+    assert_eq!(remove("target"), before);
+    assert!(!target.exists());
+    f.check();
+    fs::copy(f.main.path().join(".git/HEAD"), f.old.join(".git")).expect("replace link");
+    f.cmd()
+        .args(["remove", "second", "--force"])
+        .assert()
+        .code(5);
+    run_git(
+        &["show-ref", "--verify", "refs/heads/second"],
+        &f.main.path(),
+    );
+}

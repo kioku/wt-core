@@ -454,7 +454,7 @@ fn remove_with_branch_context(
         // destructive removal.
         git::prune_worktree_metadata_with_lifecycle_lock(repo, &lifecycle_lock)?;
     }
-    let worktrees = git::list_worktrees_readonly(repo)?;
+    let worktrees = git::registration_snapshot(repo)?;
 
     // Resolve which branch to remove.
     let target_branch = match branch {
