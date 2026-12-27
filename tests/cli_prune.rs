@@ -1172,3 +1172,51 @@ fn prune_ignores_tag_shadowing_local_target() {
 fn prune_ignores_tag_shadowing_remote_target() {
     check_prune_name_collision("origin/integration", "origin/integration", false);
 }
+
+#[test]
+fn prune_protects_the_callers_checkout_and_removes_eligible_siblings() {
+    for force in [false, true] {
+        let repo = fixtures::TestRepo::new();
+        for name in ["current", "current-other"] {
+            run_git(&["worktree", "add", "-b", name, name], &repo.path());
+        }
+        let current = repo.path().join("current");
+        let cwd = if force {
+            current.join("nested")
+        } else {
+            current.clone()
+        };
+        std::fs::create_dir_all(&cwd).expect("caller directory");
+        for execute in [false, true] {
+            let mut cmd = wt_core();
+            cmd.current_dir(&cwd)
+                .args(["prune", "--json", "--repo"])
+                .arg(repo.path());
+            if force && execute {
+                cmd.arg("--force");
+            }
+            if execute {
+                cmd.arg("--execute");
+            }
+            let out = cmd.assert().success();
+            let data: serde_json::Value =
+                serde_json::from_slice(&out.get_output().stdout).expect("prune");
+            if execute {
+                assert_eq!(data["skipped"][0]["reason"], "current_worktree");
+                assert_eq!(data["pruned"][0]["branch"], "current-other");
+            } else {
+                assert_eq!(data["prunable"], 1);
+                let entry = data["worktrees"]
+                    .as_array()
+                    .expect("entries")
+                    .iter()
+                    .find(|e| e["branch"] == "current")
+                    .expect("caller");
+                assert_eq!(entry["blocker"], "current_worktree");
+                assert_eq!(entry["branch_will_be_deleted"], false);
+            }
+            run_git(&["rev-parse", "--verify", "HEAD"], &cwd);
+        }
+        assert!(!repo.path().join("current-other").exists());
+    }
+}

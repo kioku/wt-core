@@ -867,7 +867,7 @@ pub fn prune_dry_run(
         prune_dry_run_inner(repo, mainline_override, false, active_merge.as_ref(), None)?;
     for entry in &mut plan.entries {
         if matches!(entry.status, IntegrationStatus::Integrated(_)) {
-            entry.blocker = entry.removal_blocker(force);
+            entry.blocker = entry.blocker.or_else(|| entry.removal_blocker(force));
         }
     }
     Ok(plan)
@@ -920,6 +920,11 @@ fn prune_dry_run_inner(
 
     let mut entries = Vec::new();
     let mut preview = None;
+    // The calling shell cannot recover its working directory if we delete
+    // it. Compare physical paths, including when --repo selects another root.
+    let cwd = std::env::current_dir()
+        .and_then(|p| p.canonicalize())
+        .map_err(|e| AppError::conflict(format!("cannot resolve current directory: {e}")))?;
 
     for wt in &worktrees {
         if wt.is_main
@@ -960,8 +965,18 @@ fn prune_dry_run_inner(
                 Some(snapshot.verify(repo, wt)?)
             }
         };
+        let blocker = match status {
+            IntegrationStatus::Integrated(_) => {
+                let root = wt
+                    .path
+                    .canonicalize()
+                    .map_err(|e| AppError::conflict(format!("cannot resolve checkout: {e}")))?;
+                cwd.starts_with(root).then_some("current_worktree")
+            }
+            _ => None,
+        };
         entries.push(WorktreePruneEntry {
-            blocker: None,
+            blocker,
             branch: wt.branch.clone(),
             path: Some(wt.path.clone()),
             status,
@@ -1254,6 +1269,14 @@ pub fn prune_execute(
     };
 
     for entry in dry_run.entries {
+        if let Some(reason) = entry.blocker {
+            acc.skipped.push(SkippedEntry {
+                branch: entry.branch,
+                path: entry.path,
+                reason: reason.to_string(),
+            });
+            continue;
+        }
         match entry.status {
             IntegrationStatus::Integrated(_) => {
                 prune_integrated_entry(repo, entry, force, &mut acc, &lifecycle_lock);
