@@ -1311,39 +1311,39 @@ pub fn reverted_source_commit(
     path: &Path,
     source: &str,
     destination: &str,
+    source_was_merged: bool,
 ) -> Result<Option<String>> {
-    let log = git(&["log", "--format=%H%x00%P%x00%B%x1e", destination], path)?;
-    let source_was_merged =
-        git_success(&["merge-base", "--is-ancestor", source, destination], path);
-    let common_base = git(&["merge-base", source, destination], path).ok();
-
-    for record in log.split('\x1e') {
-        let mut fields = record.splitn(3, '\0');
-        let Some(revert_commit) = fields.next() else {
+    // NUL separates both fields and records. Line separators can otherwise
+    // become part of the next object ID, and messages may span many lines.
+    let log = git(
+        &[
+            "log",
+            "-z",
+            "--format=%H%x00%B",
+            "--fixed-strings",
+            "--grep=This reverts commit ",
+            destination,
+        ],
+        path,
+    )?;
+    if log.is_empty() {
+        return Ok(None);
+    }
+    let common_base = if source_was_merged {
+        None
+    } else {
+        git(&["merge-base", source, destination], path).ok()
+    };
+    let mut fields = log.split_terminator('\0');
+    while let (Some(revert_commit), Some(message)) = (fields.next(), fields.next()) {
+        let Some((_, tail)) = message.split_once("This reverts commit ") else {
             continue;
         };
-        let Some(_revert_parents) = fields.next() else {
-            continue;
-        };
-        let Some(message) = fields.next() else {
-            continue;
-        };
-        let Some(marker) = message.find("This reverts commit ") else {
-            continue;
-        };
-        let start = marker + "This reverts commit ".len();
-        let Some(reverted) = message[start..]
-            .split(|character: char| !character.is_ascii_hexdigit())
+        let reverted = tail
+            .split(|c: char| !c.is_ascii_hexdigit())
             .next()
-            .filter(|value| value.len() == 40)
-        else {
-            continue;
-        };
-
-        if !git_success(
-            &["merge-base", "--is-ancestor", reverted, destination],
-            path,
-        ) || !revert_reverses_commit(path, revert_commit, reverted)
+            .unwrap_or_default();
+        if !full_oid(revert_commit) || !full_oid(reverted) || reverted.len() != revert_commit.len()
         {
             continue;
         }
@@ -1363,19 +1363,26 @@ pub fn reverted_source_commit(
                 )
             })
             .unwrap_or(reverted);
-        let is_shared_base = common_base.as_deref().is_some_and(|base| {
+        // Discard unrelated history before spawning diff and patch-id.
+        if !git_success(
+            &["merge-base", "--is-ancestor", source_history_commit, source],
+            path,
+        ) {
+            continue;
+        }
+        if common_base.as_deref().is_some_and(|base| {
             git_success(
                 &["merge-base", "--is-ancestor", source_history_commit, base],
                 path,
             )
-        });
-        if !source_was_merged && is_shared_base {
+        }) {
             continue;
         }
         if git_success(
-            &["merge-base", "--is-ancestor", source_history_commit, source],
+            &["merge-base", "--is-ancestor", reverted, destination],
             path,
-        ) {
+        ) && revert_reverses_commit(path, revert_commit, reverted)
+        {
             return Ok(Some(reverted.to_string()));
         }
     }
