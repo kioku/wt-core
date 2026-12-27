@@ -61,6 +61,7 @@ impl From<AppError> for AddFailure {
 
 /// Result of a successful `add` operation.
 pub struct AddResult {
+    pub reused: bool,
     pub worktree_path: PathBuf,
     pub branch: BranchName,
     pub repo_root: PathBuf,
@@ -245,9 +246,9 @@ pub fn add(
     repo: &RepoRoot,
     branch: &BranchName,
     base: Option<&str>,
+    reuse: bool,
 ) -> std::result::Result<AddResult, AddFailure> {
-    // Refuse if branch already exists locally.
-    if git::branch_exists(repo, branch) {
+    if !reuse && git::branch_exists(repo, branch) {
         return Err(
             AppError::conflict(format!("branch '{}' already exists", branch))
                 .with_reason("branch_exists")
@@ -267,6 +268,9 @@ pub fn add(
         .map_or_else(|| repo.worktrees_dir(), |l| l.dir().to_owned())
         .join(branch.to_dir_name());
 
+    if reuse && git::branch_exists(repo, branch) {
+        return reuse_checkout(repo, branch, &wt_dir).map_err(Into::into);
+    }
     if wt_dir.try_exists().unwrap_or(true) || wt_dir.is_symlink() {
         return Err(AppError::conflict(format!(
             "worktree directory already exists: {}",
@@ -319,12 +323,50 @@ pub fn add(
         .then(|| symlinks::pnpm_install_recommendation().to_string());
 
     Ok(AddResult {
+        reused: false,
         worktree_path: wt_dir,
         branch: branch.clone(),
         repo_root: repo.to_path_buf(),
         tracking,
         symlinks: symlink_report,
         setup_recommendation,
+    })
+}
+
+fn reuse_checkout(repo: &RepoRoot, branch: &BranchName, expected: &Path) -> Result<AddResult> {
+    let entries = git::registration_snapshot(repo)?;
+    let mut matching = entries
+        .iter()
+        .filter(|w| w.branch.as_deref() == Some(branch.as_str()));
+    let checkout = matching.next().ok_or_else(|| {
+        AppError::conflict("branch has no registered checkout").with_reason("checkout_missing")
+    })?;
+    if matching.next().is_some() || checkout.is_main || checkout.path != expected {
+        return Err(
+            AppError::conflict("expected one managed checkout for reuse")
+                .with_reason("identity_mismatch"),
+        );
+    }
+    let identity = git::capture_worktree_identity(repo, checkout)?;
+    if let Some(reason) = git::removal_blocker(expected, &identity, false) {
+        return Err(
+            AppError::conflict(format!("cannot reuse checkout: {reason}")).with_reason(reason),
+        );
+    }
+    let tracking = git::branch_upstream(expected, branch.as_str())?.is_some();
+    if git::capture_worktree_identity(repo, checkout)? != identity {
+        return Err(
+            AppError::conflict("checkout changed during reuse").with_reason("identity_mismatch")
+        );
+    }
+    Ok(AddResult {
+        reused: true,
+        worktree_path: expected.to_path_buf(),
+        branch: branch.clone(),
+        repo_root: repo.to_path_buf(),
+        tracking,
+        symlinks: None,
+        setup_recommendation: None,
     })
 }
 

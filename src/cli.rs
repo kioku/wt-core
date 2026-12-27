@@ -50,7 +50,11 @@ pub enum Command {
         /// Branch name to create
         branch: String,
 
-        /// Base revision to branch from (defaults to HEAD)
+        /// Reuse a verified clean, unlocked managed checkout if it exists
+        #[arg(long, conflicts_with = "base")]
+        reuse: bool,
+
+        /// Base revision in the primary checkout (defaults to its HEAD without remote tracking)
         #[arg(long)]
         base: Option<String>,
 

@@ -46,12 +46,14 @@ pub fn run(cli: Cli) -> Result<RunOutcome> {
             color,
         )),
         Command::Add {
+            reuse,
             branch,
             base,
             repo,
             json,
             print_cd_path,
         } => success(cmd_add(
+            reuse,
             &BranchName::new(&branch),
             base.as_deref(),
             repo,
@@ -648,13 +650,14 @@ impl StatSign {
 }
 
 fn cmd_add(
+    reuse: bool,
     branch: &BranchName,
     base: Option<&str>,
     repo: Option<PathBuf>,
     fmt: NavigationFormat,
 ) -> Result<()> {
     let repo = resolve_repo(repo)?;
-    let result = match worktree::add(&repo, branch, base) {
+    let result = match worktree::add(&repo, branch, base, reuse) {
         Ok(result) => result,
         Err(failure) => {
             if let (NavigationFormat::Json, Some(path)) = (fmt, failure.attempted_path) {
@@ -686,14 +689,16 @@ fn cmd_add(
             println!("{path_str}");
         }
         NavigationFormat::Json => {
-            let message = if tracking {
+            let message = if result.reused {
+                format!("reused worktree for branch '{branch_name}'")
+            } else if tracking {
                 format!(
                     "created worktree for branch '{branch_name}' tracking 'origin/{branch_name}'"
                 )
             } else {
                 format!("created worktree for branch '{branch_name}'")
             };
-            let resp = JsonResponse::success(message)
+            let mut resp = JsonResponse::success(message)
                 .with_event("switch")
                 .with_repo_root(&root_str)
                 .with_worktree_path(&path_str)
@@ -701,10 +706,13 @@ fn cmd_add(
                 .with_branch(branch_name.as_str())
                 .with_tracking(tracking)
                 .with_symlinks(symlinked);
+            resp.reused = Some(result.reused);
             print_json(&resp)?;
         }
         NavigationFormat::Human => {
-            if tracking {
+            if result.reused {
+                println!("Reused worktree for branch '{branch_name}' at {path_str}");
+            } else if tracking {
                 println!("Created worktree for branch '{branch_name}' tracking 'origin/{branch_name}' at {path_str}");
             } else {
                 println!("Created worktree for branch '{branch_name}' at {path_str}");
