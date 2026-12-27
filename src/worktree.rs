@@ -147,18 +147,8 @@ pub fn diff(
         )));
     }
 
-    let base = match against {
-        Some(rev) => {
-            if !git::rev_exists(repo, rev) {
-                return Err(AppError::usage(format!(
-                    "base revision '{rev}' does not exist"
-                )));
-            }
-            rev.to_string()
-        }
-        None => git::resolve_mainline_readonly(repo)?,
-    };
-    let range = format!("{}...{}", base, branch.as_str());
+    let (base, reference) = git::comparison_base(repo, against)?;
+    let range = format!("{reference}...refs/heads/{branch}");
     let command = difftool_command(repo, tool, &range);
 
     if !dry_run {
@@ -284,7 +274,7 @@ pub fn add(
     let tracking = base.is_none() && git::remote_branch_exists(repo, branch);
 
     let effective_base = if tracking {
-        Some(format!("origin/{}", branch.as_str()))
+        Some(format!("refs/remotes/origin/{}", branch.as_str()))
     } else {
         None
     };
@@ -2677,14 +2667,11 @@ fn merge_preflight_inner(
         None => (None, None),
     };
     let topology = topology(upstream.as_deref(), ahead, behind);
-    let source_was_merged = git::is_ancestor(repo, target_branch.as_str(), &destination.branch);
+    let source_was_merged = git::is_ancestor(repo, &source_wt.commit, &destination_wt.commit);
     let source_patch_equivalent =
-        git::patch_equivalent(repo, &destination.branch, target_branch.as_str());
-    let reverted_commit = git::reverted_source_commit(
-        &destination.path,
-        target_branch.as_str(),
-        &destination.branch,
-    )?;
+        git::patch_equivalent(repo, &destination_wt.commit, &source_wt.commit);
+    let reverted_commit =
+        git::reverted_source_commit(&destination.path, &source_wt.commit, &destination_wt.commit)?;
     let source_was_reverted = reverted_commit.is_some();
     let source_history = if source_was_reverted {
         SourceHistory::MergedThenReverted
@@ -3594,8 +3581,12 @@ pub(crate) fn merge_with_preflight(
     }
 
     // Attempt the merge from the selected destination worktree's context.
-    if let Err(error) = git::merge_no_ff(&destination_path, target_branch.as_str(), lifecycle_lock)
-    {
+    if let Err(error) = git::merge_no_ff(
+        &destination_path,
+        &operation.source_head,
+        target_branch.as_str(),
+        lifecycle_lock,
+    ) {
         return Err(handle_merge_failure(
             repo,
             &destination_path,

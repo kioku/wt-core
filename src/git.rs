@@ -984,11 +984,14 @@ pub fn local_branch_for_remote(repo: &RepoRoot, remote_revision: &str) -> Option
 
 /// Resolve `HEAD` to its checked-out local branch when it is symbolic.
 pub fn current_branch(repo: &RepoRoot) -> Option<String> {
-    checked_branch(repo.as_ref(), RefCheck::Navigation)
+    current_branch_at_path(repo.as_ref())
 }
 
 pub fn current_branch_at_path(path: &Path) -> Option<String> {
-    git(&["symbolic-ref", "--short", "HEAD"], path).ok()
+    git(&["symbolic-ref", "--quiet", "HEAD"], path)
+        .ok()?
+        .strip_prefix("refs/heads/")
+        .map(str::to_owned)
 }
 
 /// Run a git command and return true if it exits successfully.
@@ -1049,12 +1052,9 @@ pub fn patch_equivalent(repo: &RepoRoot, destination: &str, source: &str) -> boo
 /// Returns the local branch name if it exists, otherwise the full remote
 /// ref (e.g. `origin/main`) so git commands can still resolve it.
 fn resolve_origin_head(repo: &RepoRoot) -> Option<String> {
-    let symref = git(
-        &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
-        repo.as_ref(),
-    )
-    .ok()?;
+    let symref = git(&["symbolic-ref", "refs/remotes/origin/HEAD"], repo.as_ref()).ok()?;
 
+    let symref = symref.strip_prefix("refs/remotes/")?.to_owned();
     let local = symref
         .strip_prefix("origin/")
         .unwrap_or(&symref)
@@ -1147,7 +1147,7 @@ pub fn upstream_counts(path: &Path, upstream: &str, branch: &str) -> Result<Opti
         return Ok(None);
     }
 
-    let range = format!("{upstream}...{branch}");
+    let range = format!("{upstream}...refs/heads/{branch}");
     let output = git(&["rev-list", "--left-right", "--count", &range], path)?;
     let mut fields = output.split_whitespace();
     let behind = fields
@@ -1297,10 +1297,34 @@ pub fn reverted_source_commit(
     Ok(None)
 }
 
-/// Compute commit and diff stats for `branch` against `base`.
-pub fn worktree_stats(repo: &RepoRoot, base: &str, branch: &str) -> Result<WorktreeStats> {
+/// Keep the display name separate from the revision used by Git.
+pub fn comparison_base(repo: &RepoRoot, against: Option<&str>) -> Result<(String, String)> {
+    let base = match against {
+        Some(rev) if !rev_exists(repo, rev) => {
+            return Err(AppError::usage(format!(
+                "base revision '{rev}' does not exist"
+            )))
+        }
+        Some(rev) => return Ok((rev.to_owned(), rev.to_owned())),
+        None => resolve_mainline_readonly(repo)?,
+    };
+    let reference = if base.starts_with("origin/") && !branch_exists(repo, &BranchName::new(&base))
+    {
+        format!("refs/remotes/{base}")
+    } else {
+        format!("refs/heads/{base}")
+    };
+    Ok((base, reference))
+}
+
+pub fn worktree_stats(
+    repo: &RepoRoot,
+    base: &str,
+    reference: &str,
+    branch: &str,
+) -> Result<WorktreeStats> {
     let branch_ref = format!("refs/heads/{branch}");
-    let range = format!("{base}...{branch_ref}");
+    let range = format!("{reference}...{branch_ref}");
     let (commits_behind, commits_ahead) = rev_list_counts(repo, &range)?;
     let (files_changed, insertions, deletions) = diff_numstat(repo, &range)?;
 
@@ -1573,7 +1597,7 @@ impl WorktreeIdentity {
 /// the per-worktree admin linkage. This prevents an unrelated, nested, or
 /// symlink-aliased repository from receiving a merge or cleanup operation.
 pub fn capture_worktree_identity(repo: &RepoRoot, worktree: &Worktree) -> Result<WorktreeIdentity> {
-    verify_checkout(repo, worktree, RefCheck::Lifecycle, None)
+    verify_checkout(repo, worktree, None)
 }
 
 /// Git already enumerated all admin backlinks for this snapshot. Inspect
@@ -1615,7 +1639,7 @@ pub fn verify_navigation(
     entries: &[Worktree],
 ) -> Result<()> {
     if layout.is_some() {
-        verify_checkout(repo, worktree, RefCheck::Navigation, None)?;
+        verify_checkout(repo, worktree, None)?;
         return (Layout::read(repo)?.as_ref() == layout)
             .then_some(())
             .ok_or_else(|| AppError::conflict("external layout changed during navigation"));
@@ -1634,7 +1658,7 @@ pub fn verify_navigation(
         || !common.is_dir()
         || common.to_string_lossy().contains(['\n', '\r'])
     {
-        return verify_checkout(repo, worktree, RefCheck::Navigation, None).map(|_| ());
+        return verify_checkout(repo, worktree, None).map(|_| ());
     }
     let invalid = || AppError::conflict("checkout does not match the selected Git registration");
     let common = common.canonicalize().map_err(|_| invalid())?;
@@ -1674,24 +1698,6 @@ pub fn verify_navigation(
     Ok(())
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum RefCheck {
-    Navigation,
-    Lifecycle,
-}
-
-// Navigation compares a fully qualified symbolic ref. Lifecycle callers also
-// consume short revisions, so keep rejecting ambiguous names there.
-fn checked_branch(path: &Path, mode: RefCheck) -> Option<String> {
-    match mode {
-        RefCheck::Navigation => git(&["symbolic-ref", "--quiet", "HEAD"], path)
-            .ok()?
-            .strip_prefix("refs/heads/")
-            .map(str::to_owned),
-        RefCheck::Lifecycle => git(&["symbolic-ref", "--quiet", "--short", "HEAD"], path).ok(),
-    }
-}
-
 /// Shared only by the read-only prune preview. Execution builds a fresh
 /// index for every identity check, including checks under the lifecycle lock.
 pub(crate) struct PreviewRegistrations {
@@ -1707,14 +1713,13 @@ impl PreviewRegistrations {
     }
 
     pub(crate) fn verify(&self, repo: &RepoRoot, worktree: &Worktree) -> Result<WorktreeIdentity> {
-        verify_checkout(repo, worktree, RefCheck::Lifecycle, Some(self))
+        verify_checkout(repo, worktree, Some(self))
     }
 }
 
 fn verify_checkout(
     repo: &RepoRoot,
     worktree: &Worktree,
-    mode: RefCheck,
     preview: Option<&PreviewRegistrations>,
 ) -> Result<WorktreeIdentity> {
     let path = &worktree.path;
@@ -1906,9 +1911,7 @@ fn verify_checkout(
                 .trim()
                 .strip_prefix("ref: refs/heads/")
                 .map(str::to_string);
-            if admin_branch != worktree.branch
-                || (mode == RefCheck::Lifecycle && checked_branch(path, mode) != worktree.branch)
-            {
+            if admin_branch != worktree.branch {
                 return Err(AppError::conflict(format!(
                     "worktree branch metadata does not match registered branch '{}'",
                     worktree.branch.as_deref().unwrap_or("(detached)")
@@ -1921,7 +1924,7 @@ fn verify_checkout(
         }
     };
 
-    let actual_branch = checked_branch(path, mode);
+    let actual_branch = current_branch_at_path(path);
     if actual_branch != worktree.branch {
         return Err(AppError::conflict(format!(
             "worktree branch '{}' does not match the registered branch '{}'",
@@ -2024,7 +2027,7 @@ pub fn set_upstream(
     branch: &BranchName,
     lifecycle_lock: &operation_state::MergeLifecycleLock,
 ) -> Result<()> {
-    let upstream = format!("origin/{}", branch.as_str());
+    let upstream = format!("refs/remotes/origin/{}", branch.as_str());
     git_with_lifecycle_lock(
         &["branch", "--set-upstream-to", &upstream, branch.as_str()],
         repo.as_ref(),
@@ -2142,6 +2145,7 @@ pub fn merge_head(path: &Path) -> Result<Option<String>> {
 /// arise (or any other git failure).
 pub fn merge_no_ff(
     path: &Path,
+    source_head: &str,
     branch: &str,
     lifecycle_lock: &operation_state::MergeLifecycleLock,
 ) -> Result<()> {
@@ -2149,7 +2153,7 @@ pub fn merge_no_ff(
         &[
             "merge",
             "--no-ff",
-            branch,
+            source_head,
             "-m",
             &format!("Merge branch '{branch}'"),
         ],
@@ -2419,7 +2423,15 @@ pub fn push(
     branch: &str,
     lifecycle_lock: &operation_state::MergeLifecycleLock,
 ) -> Result<()> {
-    git_with_lifecycle_lock(&["push", "origin", branch], path, lifecycle_lock)?;
+    git_with_lifecycle_lock(
+        &[
+            "push",
+            "origin",
+            &format!("refs/heads/{branch}:refs/heads/{branch}"),
+        ],
+        path,
+        lifecycle_lock,
+    )?;
     Ok(())
 }
 
