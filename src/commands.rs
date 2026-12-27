@@ -2084,6 +2084,7 @@ fn cmd_prune_dry_run(
                 .collect();
 
             print_json(&JsonPruneDryRunResponse {
+                blocker: result.blocker,
                 ok: true,
                 mainline: result.mainline,
                 worktrees: entries,
@@ -2095,7 +2096,13 @@ fn cmd_prune_dry_run(
             for entry in &result.entries {
                 print_prune_entry_human(entry);
             }
-            print_prune_dry_run_summary(&result.entries, prunable);
+            if result.blocker.is_some() {
+                println!(
+                    "Prune is blocked by a managed merge. Run `wt merge --status` for next steps."
+                );
+            } else {
+                print_prune_dry_run_summary(&result.entries, prunable);
+            }
         }
     }
     Ok(())

@@ -318,6 +318,8 @@ pub enum PruneFormat {
 /// JSON response for prune dry-run.
 #[derive(Debug, Serialize)]
 pub struct JsonPruneDryRunResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocker: Option<&'static str>,
     pub ok: bool,
     pub mainline: String,
     pub worktrees: Vec<JsonPruneDryRunEntry>,

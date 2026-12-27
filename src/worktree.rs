@@ -738,6 +738,7 @@ impl WorktreePruneEntry {
 /// Result of a prune dry-run.
 #[derive(Debug)]
 pub struct PruneDryRun {
+    pub blocker: Option<&'static str>,
     pub mainline: String,
     pub entries: Vec<WorktreePruneEntry>,
 }
@@ -874,7 +875,10 @@ pub fn prune_dry_run(
         prune_dry_run_inner(repo, mainline_override, false, active_merge.as_ref(), None)?;
     for entry in &mut plan.entries {
         if matches!(entry.status, IntegrationStatus::Integrated(_)) {
-            entry.blocker = entry.blocker.or_else(|| entry.removal_blocker(force));
+            entry.blocker = plan
+                .blocker
+                .or(entry.blocker)
+                .or_else(|| entry.removal_blocker(force));
         }
     }
     Ok(plan)
@@ -1022,7 +1026,11 @@ fn prune_dry_run_inner(
         });
     }
 
-    Ok(PruneDryRun { mainline, entries })
+    Ok(PruneDryRun {
+        mainline,
+        entries,
+        blocker: active_merge.map(|_| "active_merge"),
+    })
 }
 
 fn repair_stale_marker_if_unprotected(
