@@ -2,7 +2,7 @@
 
 ## Project
 
-`wt-core` is a Rust CLI that manages Git worktree lifecycles. It provides `add`, `go`, `list`, `remove`, `merge`, `prune`, `doctor`, and `init` commands. Thin shell bindings (Nu, Bash, Zsh, Fish) wrap the binary to handle `cd` in the parent shell. All Git/worktree logic lives in Rust; wrappers stay trivial.
+`wt-core` is a Rust CLI that manages Git worktree lifecycles. It provides `capabilities`, `add`, `go`, `exec`, `list`, `remove`, `merge`, `diff`, `materialize`, `prune`, `doctor`, `setup`, and `init` commands. Thin shell bindings (Nu, Bash, Zsh, Fish) wrap the binary to handle `cd` in the parent shell. All Git/worktree logic lives in Rust; wrappers stay trivial.
 
 ## Repository layout
 
@@ -17,7 +17,13 @@ scripts/       Dev tooling (hook installer)
 
 ## Development cycle
 
-All quality gates run automatically via Git hooks before code reaches CI.
+Use disposable Git repositories for lifecycle tests. Check the installed hooks and run any missing gates directly. Test the compiled CLI and affected shell entry points.
+
+- Check default and minimal builds with `cargo check --locked --all-targets` and `cargo check --locked --no-default-features`.
+- Check formatting, Clippy, `cargo test --locked --no-fail-fast` and `ast-grep scan src/`. Use the Rust version in the manifest for compatibility checks.
+- For binding changes, run the Bash, Zsh, Fish and Nushell suites in `tests/bindings` with the candidate binary on PATH. Include the portable Nushell suite.
+- For list performance, compare release builds with `scripts/bench-list.py` and keep subprocess-count assertions deterministic. Avoid wall-clock thresholds in CI.
+- Preserve JSON fields, exit codes and child streams. Exercise competing operations and recovery before changing lifecycle locks or journals.
 
 ### On every commit (pre-commit hook)
 
@@ -29,8 +35,8 @@ All quality gates run automatically via Git hooks before code reaches CI.
 ## Conventions
 
 - Conventional commits, no scopes, lowercase descriptions
-- Structured error types with stable exit codes (0–5)
+- Structured application errors with stable exit codes (0–5). Preserve native child status for `exec`.
 - `--json` and `--print-cd-path` output modes for machine consumption
 - Worktree paths: `<repo>/.worktrees/<slug>--<8hex>/`
 - Main worktree is never removable
-- `remove` deletes the local branch (`-d` by default, `-D` with `--force`)
+- `remove` checks the expected branch tip before deletion. Respect `--keep-branch` and report partial cleanup.

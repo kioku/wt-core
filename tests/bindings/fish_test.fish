@@ -42,6 +42,13 @@ end
 
 set WT_PATH (realpath "$PWD")
 
+wt add feat-one --reuse --json | string match -q '*"reused":true*'; or fail "missing reuse status"
+test (realpath "$PWD") = "$WT_PATH"; or fail "JSON changed checkout"
+cd "$WORK/repo"
+wt add feat-one --reuse; or fail "reuse failed"
+test (realpath "$PWD") = "$WT_PATH"; or fail "reuse changed checkout"
+
+
 # ── JSON output selection ────────────────────────────────────────────
 cd "$REPO_PATH"
 set json_add (wt add feat-json --json)

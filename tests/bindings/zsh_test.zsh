@@ -32,6 +32,14 @@ wt add feat-one >/dev/null 2>&1
 
 WT_PATH="$(pwd -P)"
 
+reuse_result=$(wt add feat-one --reuse --json)
+[[ "$reuse_result" == *'"reused":true'* ]] || fail "missing reuse status"
+[[ "$(pwd -P)" == "$WT_PATH" ]] || fail "JSON changed checkout"
+cd "$WORK/repo"
+wt add feat-one --reuse
+[[ "$(pwd -P)" == "$WT_PATH" ]] || fail "reuse changed checkout"
+
+
 # ── JSON output selection ────────────────────────────────────────────
 cd "$REPO_PATH"
 json_add=$(wt add feat-json --json)

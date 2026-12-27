@@ -59,6 +59,13 @@ if ($env.PWD | str contains ".worktrees") and ($env.PWD | str contains "feat-one
 
 let wt_path = $env.PWD
 
+let reuse_result = (wt add feat-one --reuse --json | from json)
+if not $reuse_result.reused or $env.PWD != $wt_path { fail "wt add --reuse JSON changed checkout" }
+cd $"($work)/repo"
+wt add feat-one --reuse
+if $env.PWD != $wt_path { fail "wt add --reuse selected a different checkout" }
+
+
 # ── JSON output selection ────────────────────────────────────────────
 cd $"($work)/repo"
 let json_add = (wt add feat-json --json)

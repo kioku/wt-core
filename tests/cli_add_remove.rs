@@ -1241,3 +1241,56 @@ fn add_from_linked_checkout_uses_primary_head_unless_base_is_explicit() {
         assert_eq!(checkout.join("unique").is_file(), explicit);
     }
 }
+
+#[test]
+fn concurrent_reuse_requests_create_one_registration() {
+    let repo = fixtures::TestRepo::new();
+    let barrier = std::sync::Barrier::new(4);
+    let outcomes = std::thread::scope(|scope| {
+        let requests: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    wt_core()
+                        .args(["add", "shared", "--reuse", "--json"])
+                        .current_dir(repo.path())
+                        .output()
+                        .expect("concurrent add")
+                })
+            })
+            .collect();
+        requests
+            .into_iter()
+            .map(|request| request.join().expect("worker"))
+            .collect::<Vec<_>>()
+    });
+    let mut created = 0;
+    for output in outcomes {
+        let response: serde_json::Value =
+            serde_json::from_slice(&output.stdout).expect("one outcome");
+        if output.status.success() {
+            if response["reused"] == false {
+                created += 1;
+            }
+        } else {
+            assert_eq!(output.status.code(), Some(5), "{response}");
+        }
+    }
+    assert_eq!(created, 1);
+    let retry = wt_core()
+        .current_dir(repo.path())
+        .args(["add", "shared", "--reuse", "--json"])
+        .assert()
+        .success();
+    let result: serde_json::Value =
+        serde_json::from_slice(&retry.get_output().stdout).expect("retry");
+    assert_eq!(result["reused"], true);
+    let list = wt_core()
+        .current_dir(repo.path())
+        .args(["list", "--json"])
+        .assert()
+        .success();
+    let result: serde_json::Value =
+        serde_json::from_slice(&list.get_output().stdout).expect("list");
+    assert_eq!(result["worktrees"].as_array().expect("worktrees").len(), 2);
+}
