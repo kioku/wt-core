@@ -505,6 +505,10 @@ needed: `worktree_removed` and `branch_deleted` explicitly report each action.
 The merge `--print-paths` protocol remains six lines; `--print-paths-v2` adds
 `destination_path` as line seven for linked-worktree destinations.
 
+During an active managed merge, prune preview reports a top-level
+`blocker` of `active_merge` and zero eligible entries. Run `wt merge --status`
+before retrying.
+
 Prune previews separate integration from removal eligibility. An integrated
 checkout with a `blocker` of `locked`, `dirty` or `status_unknown` is excluded
 from `prunable` and has `branch_will_be_deleted` set to false. Check

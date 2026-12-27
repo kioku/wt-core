@@ -4344,3 +4344,53 @@ fn check_older_revert(format: &str) {
         .count();
     assert_eq!(patches, 2, "only validate the relevant inverse patch");
 }
+
+#[test]
+fn prune_preview_reports_active_merge_until_abort() {
+    let repo = fixtures::TestRepo::new();
+    let root = repo.path();
+    wt_core()
+        .current_dir(&root)
+        .args(["add", "integrated"])
+        .assert()
+        .success();
+    create_conflicted_merge(&repo, "topic");
+    let journal = root.join(".git/wt-core/merge-operation.json");
+    let before = std::fs::read(&journal).expect("journal");
+    let preview = || -> serde_json::Value {
+        let reply = wt_core()
+            .current_dir(&root)
+            .args(["prune", "--json"])
+            .assert()
+            .success();
+        serde_json::from_slice(&reply.get_output().stdout).expect("preview")
+    };
+    let blocked = preview();
+    assert_eq!(blocked["prunable"], 0);
+    assert_eq!(blocked["blocker"], "active_merge");
+    let entry = &blocked["worktrees"][0];
+    assert_eq!(entry["branch"], "integrated");
+    assert_eq!(entry["blocker"], "active_merge");
+    assert_eq!(entry["branch_will_be_deleted"], false);
+    wt_core()
+        .current_dir(&root)
+        .arg("prune")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("wt merge --status"));
+    assert_eq!(std::fs::read(&journal).expect("unchanged"), before);
+    wt_core()
+        .current_dir(&root)
+        .args(["prune", "--execute", "--force"])
+        .assert()
+        .code(5);
+    assert_branch_exists(&root, "integrated");
+    wt_core()
+        .current_dir(&root)
+        .args(["merge", "--abort"])
+        .assert()
+        .success();
+    let restored = preview();
+    assert!(restored.get("blocker").is_none());
+    assert_eq!(restored["prunable"], 1);
+}
