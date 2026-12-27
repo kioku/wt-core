@@ -1294,3 +1294,49 @@ fn concurrent_reuse_requests_create_one_registration() {
         serde_json::from_slice(&list.get_output().stdout).expect("list");
     assert_eq!(result["worktrees"].as_array().expect("worktrees").len(), 2);
 }
+
+#[cfg(unix)]
+#[test]
+fn reuse_checks_configured_links_after_failed_checkout_without_repairing_them() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let repo = fixtures::TestRepo::new();
+    let root = repo.path();
+    std::fs::create_dir_all(root.join(".wt")).expect("config");
+    std::fs::write(root.join(".wt/symlinks"), "shared\nabsent\nnode_modules\n").expect("patterns");
+    std::fs::write(root.join(".git/info/exclude"), "/shared\n").expect("ignore");
+    std::fs::write(root.join("pnpm-workspace.yaml"), "packages: []\n").expect("workspace");
+    std::fs::create_dir(root.join("node_modules")).expect("modules");
+    std::fs::create_dir(root.join("shared")).expect("source");
+    let hook = root.join(".git/hooks/post-checkout");
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").expect("hook");
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    let acquire = |branch: &str, code: i32| -> serde_json::Value {
+        let reply = wt_core()
+            .args(["add", branch, "--reuse", "--json"])
+            .current_dir(&root)
+            .assert()
+            .code(code);
+        serde_json::from_slice(&reply.get_output().stdout).expect("response")
+    };
+    wt_core()
+        .args(["add", "topic", "--reuse", "--json"])
+        .current_dir(&root)
+        .assert()
+        .failure();
+    std::fs::remove_file(hook).expect("disable hook");
+    let retry = acquire("topic", 5);
+    assert_eq!(retry["reason"], "setup_incomplete");
+    assert!(retry.get("cd_path").is_none());
+    let control = acquire("fresh", 0);
+    let link =
+        std::path::Path::new(control["worktree_path"].as_str().expect("path")).join("shared");
+    assert!(link.is_symlink());
+    assert_eq!(acquire("fresh", 0)["reused"], true);
+    std::fs::remove_file(&link).expect("remove link");
+    symlink(root.join("node_modules"), &link).expect("wrong link");
+    assert_eq!(acquire("fresh", 5)["reason"], "setup_incomplete");
+    assert_eq!(
+        std::fs::read_link(link).expect("unchanged"),
+        root.join("node_modules")
+    );
+}

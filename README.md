@@ -87,6 +87,8 @@ HEAD. Pass `--base refs/heads/topic` or a commit ID to select another base.
 
 `wt add topic --reuse` creates the branch normally if absent. For an existing
 branch it requires one verified clean, unlocked checkout at the managed path.
+Configured links with existing sources must point to those sources. A missing
+or incorrect link blocks reuse with `setup_incomplete` until repaired.
 It never resets a checkout, replays setup or grants exclusive access. JSON
 reports `reused`. The option conflicts with `--base`. Ordinary add still
 refuses an existing branch.
