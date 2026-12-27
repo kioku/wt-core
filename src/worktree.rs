@@ -115,6 +115,9 @@ pub struct RemoveResult {
 /// Diagnostic from the `doctor` command.
 #[derive(Debug)]
 pub struct Diagnostic {
+    pub reason: &'static str,
+    pub path: Option<PathBuf>,
+    pub next_action: Option<&'static str>,
     pub level: DiagLevel,
     pub message: String,
 }
@@ -1221,6 +1224,9 @@ pub fn prune_execute(
 
 fn doctor_listing_error(path: &Path, error: &std::io::Error) -> Diagnostic {
     Diagnostic {
+        reason: "directory_unreadable",
+        path: Some(path.to_owned()),
+        next_action: Some("inspect_directory"),
         level: DiagLevel::Error,
         message: format!("cannot inspect {}: {error}", path.display()),
     }
@@ -1238,6 +1244,9 @@ fn doctor_directory_entry(
     let path = entry.path();
     match entry.file_type() {
         Ok(kind) if kind.is_dir() && !managed_paths.contains(&&path) => Some(Diagnostic {
+            reason: "unregistered_directory",
+            path: Some(path.clone()),
+            next_action: Some("inspect_directory"),
             level: DiagLevel::Warn,
             message: format!("orphaned directory not tracked by git: {}", path.display()),
         }),
@@ -1264,6 +1273,9 @@ pub fn doctor(repo: &RepoRoot) -> Result<Vec<Diagnostic>> {
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             diags.push(Diagnostic {
+                reason: "no_managed_directory",
+                path: Some(wt_dir.clone()),
+                next_action: None,
                 level: DiagLevel::Ok,
                 message: "no .worktrees directory (no managed directory found)".to_string(),
             });
@@ -1280,14 +1292,20 @@ pub fn doctor(repo: &RepoRoot) -> Result<Vec<Diagnostic>> {
             let path = wt.path.display().to_string();
             let quoted_path = shell_quote(&path);
             diags.push(Diagnostic {
+                reason: "missing_checkout",
+                path: Some(wt.path.clone()),
+                next_action: Some("inspect_registration"),
                 level: DiagLevel::Warn,
                 message: format!(
-                    "stale worktree metadata for {path} (inspect its Git metadata; if it is locked, run `git worktree unlock {quoted_path}` when safe, then run `wt prune --execute` or `git worktree remove --force {quoted_path})"
+                    "stale worktree metadata for {path} (inspect its Git metadata; if it is locked, run `git worktree unlock {quoted_path}` when safe, then run `wt prune --execute` or `git worktree remove --force {quoted_path}`)"
                 ),
             });
         }
         if wt.branch.is_none() {
             diags.push(Diagnostic {
+                reason: "detached_head",
+                path: Some(wt.path.clone()),
+                next_action: Some("inspect_head"),
                 level: DiagLevel::Warn,
                 message: format!(
                     "worktree has no branch (detached HEAD): {}",
@@ -1299,6 +1317,9 @@ pub fn doctor(repo: &RepoRoot) -> Result<Vec<Diagnostic>> {
 
     if diags.is_empty() {
         diags.push(Diagnostic {
+            reason: "healthy",
+            path: None,
+            next_action: None,
             level: DiagLevel::Ok,
             message: "all worktrees healthy".to_string(),
         });
@@ -3660,6 +3681,8 @@ mod tests {
             branch: branch.map(str::to_string),
             commit: "deadbee".to_string(),
             is_main,
+            locked: false,
+            git_prunable: false,
         }
     }
 

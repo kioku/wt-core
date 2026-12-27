@@ -72,6 +72,8 @@ pub struct Worktree {
     pub branch: Option<String>,
     pub commit: String,
     pub is_main: bool,
+    pub locked: bool,
+    pub git_prunable: bool,
 }
 
 /// Git comparison stats for a worktree branch against a base revision.

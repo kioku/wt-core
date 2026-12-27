@@ -228,3 +228,45 @@ fn branch_comparisons_ignore_shadowing_tags() {
     check(&repo, &["merge", "topic", "--no-cleanup"]).success();
     assert!(repo.path().join("unique").is_file());
 }
+
+#[test]
+fn inventory_distinguishes_locked_missing_and_detached_registrations() {
+    let repo = linked();
+    run_git(
+        &["worktree", "lock", "--reason", "reserved", "checkout"],
+        &repo.path(),
+    );
+    run_git(&["worktree", "add", "--detach", "snapshot"], &repo.path());
+    fs::rename(repo.path().join("checkout"), repo.path().join("moved")).expect("move checkout");
+    for args in [vec!["list", "--json"], vec!["list", "--stats", "--json"]] {
+        let listing = check(&repo, &args).success();
+        let data: serde_json::Value =
+            serde_json::from_slice(&listing.get_output().stdout).expect("list");
+        let entries = data["worktrees"].as_array().expect("worktrees");
+        let topic = entries
+            .iter()
+            .find(|e| e["branch"] == "topic")
+            .expect("topic");
+        assert_eq!(topic["locked"], true);
+        assert_eq!(topic["missing"], true);
+        assert_eq!(topic["detached"], false);
+        assert_eq!(topic["git_prunable"], false);
+        assert!(topic["commit_oid"]
+            .as_str()
+            .expect("tip")
+            .starts_with(topic["commit"].as_str().expect("short")));
+        assert!(entries
+            .iter()
+            .any(|e| e["detached"] == true && e["missing"] == false));
+    }
+    let report = check(&repo, &["doctor", "--json"]).success();
+    let data: serde_json::Value =
+        serde_json::from_slice(&report.get_output().stdout).expect("doctor");
+    assert!(data["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .any(|d| d["reason"] == "missing_checkout"
+            && d["next_action"] == "inspect_registration"
+            && d["path"].is_string()));
+}

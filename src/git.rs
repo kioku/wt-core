@@ -374,6 +374,8 @@ struct RawEntry {
     commit: String,
     branch: Option<String>,
     is_bare: bool,
+    locked: bool,
+    git_prunable: bool,
 }
 
 /// Parse a single porcelain block (lines between blank separators).
@@ -382,8 +384,12 @@ fn parse_porcelain_block(block: &str) -> Option<RawEntry> {
     let mut commit = String::new();
     let mut branch = None;
     let mut is_bare = false;
+    let mut locked = false;
+    let mut git_prunable = false;
 
     for line in block.split('\0') {
+        locked |= line == "locked" || line.starts_with("locked ");
+        git_prunable |= line == "prunable" || line.starts_with("prunable ");
         apply_porcelain_line(line, &mut path, &mut commit, &mut branch, &mut is_bare);
     }
 
@@ -392,6 +398,8 @@ fn parse_porcelain_block(block: &str) -> Option<RawEntry> {
         commit,
         branch,
         is_bare,
+        locked,
+        git_prunable,
     })
 }
 
@@ -440,6 +448,8 @@ fn parse_worktree_porcelain(raw: &str, _repo: &RepoRoot) -> Result<Vec<Worktree>
             branch: entry.branch,
             commit: entry.commit,
             is_main: idx == 0,
+            locked: entry.locked,
+            git_prunable: entry.git_prunable,
         })
         .collect();
 

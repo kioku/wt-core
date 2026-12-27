@@ -148,6 +148,10 @@ argument parsing failures may leave no usable record.
 
 ### `wt list`
 
+JSON entries include the abbreviated `commit`, full `commit_oid`, `detached`,
+`locked`, `missing` (null if unknown) and `git_prunable`. Git pruning refers
+to stale registration metadata. Use `prune --json` for integration and removal eligibility.
+
 Lists all worktrees with branch, commit, and status information. The current
 worktree (based on `cwd`) is marked with `← here`. Use `--stats` to include
 commit and diff statistics for each non-main worktree against the resolved
@@ -395,6 +399,9 @@ wt prune --mainline develop                   # backwards-compatible alias
 ```
 
 ### `wt doctor`
+
+JSON diagnostics include a stable `reason`, an optional `path` and an optional
+`next_action`. Inspect warnings even when the command succeeds.
 
 Diagnoses worktree and repository health — orphaned directories, detached
 HEADs, and general consistency. Registered worktrees outside `.worktrees` are
