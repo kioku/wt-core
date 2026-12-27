@@ -393,6 +393,10 @@ wt materialize \
 
 ### `wt prune`
 
+Prune always skips an integrated checkout containing the current directory,
+even with `--force`. JSON reports `current_worktree`. Change to the primary
+checkout before pruning that branch.
+
 Scans linked worktrees and preserved local branches and identifies branches
 that are fully integrated into the selected revision. Integration is detected
 via both ancestry checks (merge/fast-forward) and patch-id comparison (rebase
