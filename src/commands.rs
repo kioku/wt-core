@@ -341,6 +341,13 @@ fn list_stats(
 ) -> Result<Vec<WorktreeStatsStatus>> {
     let (base, reference) = git::comparison_base(repo, against)?;
 
+    // Cache by the full tip observed in this listing only. A shared tip
+    // must use the same object even if a branch moves while workers run.
+    let tips: std::collections::HashMap<_, std::sync::OnceLock<WorktreeStatsStatus>> = worktrees
+        .iter()
+        .filter(|wt| wt.branch.is_some())
+        .map(|wt| (wt.commit.as_str(), std::sync::OnceLock::new()))
+        .collect();
     // Each worker runs at most one Git subprocess at a time. Disjoint output
     // chunks retain Git's listing order regardless of completion order.
     let workers = std::thread::available_parallelism()
@@ -362,17 +369,21 @@ fn list_stats(
         {
             let base = &base;
             let reference = &reference;
+            let tips = &tips;
             scope.spawn(move || {
                 for (wt, slot) in trees.iter().zip(output) {
                     *slot = match &wt.branch {
-                        Some(branch) => git::worktree_stats(repo, base, reference, branch)
-                            .map_or_else(
-                                |_| WorktreeStatsStatus::Unavailable {
-                                    base: base.clone(),
-                                    reason: "git_error".to_string(),
-                                },
-                                WorktreeStatsStatus::Available,
-                            ),
+                        Some(_) => tips[wt.commit.as_str()]
+                            .get_or_init(|| {
+                                git::worktree_stats(repo, base, reference, &wt.commit).map_or_else(
+                                    |_| WorktreeStatsStatus::Unavailable {
+                                        base: base.clone(),
+                                        reason: "git_error".to_string(),
+                                    },
+                                    WorktreeStatsStatus::Available,
+                                )
+                            })
+                            .clone(),
                         None => WorktreeStatsStatus::Unavailable {
                             base: base.clone(),
                             reason: "no_branch".to_string(),
