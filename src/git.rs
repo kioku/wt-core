@@ -25,13 +25,38 @@ const GIT_ENV_OVERRIDES: &[&str] = &[
     "GIT_CONFIG",
 ];
 
+static POLICY: std::sync::OnceLock<(bool, Option<std::time::Duration>)> =
+    std::sync::OnceLock::new();
+
+pub fn configure(non_interactive: bool, timeout_ms: Option<u64>) {
+    let _ = POLICY.set((
+        non_interactive,
+        timeout_ms.map(std::time::Duration::from_millis),
+    ));
+}
+
+pub fn non_interactive() -> bool {
+    POLICY.get().is_some_and(|p| p.0)
+}
+
+pub(crate) fn sanitize_git_environment(cmd: &mut Cmd) {
+    clear_git_context(cmd);
+    if non_interactive() {
+        cmd.env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_ASKPASS", "")
+            .env("SSH_ASKPASS", "")
+            .env("SSH_ASKPASS_REQUIRE", "never")
+            .env("GCM_INTERACTIVE", "never");
+    }
+}
+
 /// Remove inherited Git context and configuration injection from a child.
 ///
 /// Git hooks and wrapper callers can set `GIT_CONFIG_COUNT` together with
 /// `GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n`, or `GIT_CONFIG_PARAMETERS`, to
 /// inject arbitrary configuration into a child. Remove the complete dynamic
 /// family rather than guessing which numbered variables are present.
-pub(crate) fn sanitize_git_environment(cmd: &mut Cmd) {
+pub(crate) fn clear_git_context(cmd: &mut Cmd) {
     for var in GIT_ENV_OVERRIDES {
         cmd.env_remove(var);
     }
@@ -103,8 +128,11 @@ fn git_command(
     cmd.args(args).current_dir(cwd);
     sanitize_git_environment(&mut cmd);
 
-    let output = lifecycle_output(&mut cmd, lifecycle_lock)
-        .map_err(|e| AppError::git(format!("failed to run git: {e}")))?;
+    let output = match (args.first(), lifecycle_lock, POLICY.get().and_then(|p| p.1)) {
+        (Some(&"ls-remote"), None, Some(timeout)) => probe_output(&mut cmd, timeout),
+        _ => lifecycle_output(&mut cmd, lifecycle_lock),
+    }
+    .map_err(|e| AppError::git(format!("failed to run git: {e}")))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -118,6 +146,50 @@ fn git_command(
             .map_err(|_| AppError::conflict("cannot represent non-UTF-8 Git registration"));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+// Keep pipes held by a slow transport from blocking the deadline. The
+// publication check only consumes stdout and never exposes transport errors.
+fn probe_output(
+    command: &mut Cmd,
+    timeout: std::time::Duration,
+) -> io::Result<std::process::Output> {
+    let mut file = tempfile::tempfile()?;
+    command
+        .stdin(Stdio::null())
+        .stdout(file.try_clone()?)
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
+    let start = std::time::Instant::now();
+    let mut child = command.spawn()?;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            file.rewind()?;
+            let mut stdout = Vec::new();
+            file.read_to_end(&mut stdout)?;
+            return Ok(std::process::Output {
+                status,
+                stdout,
+                stderr: Vec::new(),
+            });
+        }
+        let remaining = timeout.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            #[cfg(unix)]
+            // SAFETY: this unreaped child leads its own process group.
+            unsafe {
+                libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+            }
+            let _ = child.kill();
+            child.wait()?;
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "remote probe timed out",
+            ));
+        }
+        std::thread::sleep(remaining.min(std::time::Duration::from_millis(10)));
+    }
 }
 
 fn lifecycle_output(

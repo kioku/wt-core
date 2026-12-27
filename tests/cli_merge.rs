@@ -4227,3 +4227,73 @@ fn finish_requires_current_publication_and_keeps_source() {
     assert!(source.join("shared.txt").exists());
     assert_branch_exists(&dir, "feature/recover");
 }
+
+#[cfg(unix)]
+#[test]
+fn timed_out_publication_probe_preserves_the_journal() {
+    use std::os::unix::fs::PermissionsExt;
+    let (repo, _upstream) = setup_repo_with_upstream();
+    let dir = repo.path();
+    let source = create_conflicted_merge_at(&dir, "feature/check", false, true);
+    std::fs::write(dir.join("shared.txt"), "resolved\n").expect("resolve");
+    run_git(&["add", "shared.txt"], &dir);
+    run_git(&["worktree", "lock", source.to_str().expect("path")], &dir);
+    wt_core()
+        .current_dir(&dir)
+        .args(["merge", "--continue"])
+        .assert()
+        .success();
+    let journal = dir.join(".git/wt-core/merge-operation.json");
+    let before = std::fs::read(&journal).expect("pending cleanup");
+    run_git(&["push", "origin", "main"], &dir);
+    let bin = tempfile::tempdir().expect("tools");
+    let script = bin.path().join("git");
+    std::fs::write(
+        &script,
+        r#"#!/bin/sh
+if [ "$1" = ls-remote ]; then
+    echo "$GIT_TERMINAL_PROMPT" > "$PROBE"
+    sleep 10
+fi
+PATH="$ORIGINAL_PATH" exec git "$@"
+"#,
+    )
+    .expect("write script");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    let probe = bin.path().join("probe");
+    let path = std::env::var("PATH").expect("path");
+    let status = wt_core()
+        .current_dir(&dir)
+        .env("PROBE", &probe)
+        .env("ORIGINAL_PATH", &path)
+        .env("GIT_TERMINAL_PROMPT", "1")
+        .env("PATH", format!("{}:{path}", bin.path().display()))
+        .args([
+            "merge",
+            "--status",
+            "--json",
+            "--non-interactive",
+            "--remote-timeout-ms",
+            "500",
+        ])
+        .timeout(std::time::Duration::from_secs(8))
+        .assert()
+        .success();
+    let report: serde_json::Value =
+        serde_json::from_slice(&status.get_output().stdout).expect("report");
+    assert_ne!(report["state"], "published");
+    assert!(report["finish_key"].is_null());
+    assert_eq!(
+        std::fs::read_to_string(probe)
+            .expect("observed prompt policy")
+            .trim(),
+        "0"
+    );
+    assert_eq!(std::fs::read(journal).expect("journal retained"), before);
+    wt_core()
+        .current_dir(&dir)
+        .args(["merge", "--status", "--json", "--remote-timeout-ms", "5000"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("\"state\":\"published\""));
+}

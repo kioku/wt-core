@@ -43,7 +43,7 @@ if ($root_output | str contains "Portable Git worktree lifecycle manager") {
 }
 
 let help_output = (wt --help)
-if ($help_output | str contains "Usage: wt-core <COMMAND>") and ($help_output | str contains "Commands:") {
+if ($help_output | str contains "Usage: wt-core [OPTIONS] <COMMAND>") and ($help_output | str contains "Commands:") {
     pass "wt --help: passthrough to core help"
 } else {
     fail "wt --help: missing expected core help output"

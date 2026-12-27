@@ -878,7 +878,7 @@ fn cmd_exec(
         .stderr(Stdio::inherit());
     // Match internal Git invocations: inherited Git repository context must
     // not redirect the command away from the resolved worktree.
-    git::sanitize_git_environment(&mut process);
+    git::clear_git_context(&mut process);
 
     run_resolved_command(process, program, &mut metadata)
 }
@@ -977,7 +977,7 @@ fn resolve_interactive_branch(
     }
 
     // The interactive picker always requires a TTY.
-    if !std::io::stdin().is_terminal() {
+    if git::non_interactive() || !std::io::stdin().is_terminal() {
         return Err(AppError::usage(
             "no branch specified; interactive mode requires a terminal".to_string(),
         ));
@@ -1052,7 +1052,7 @@ fn resolve_action_branch(
         return Ok(None);
     }
 
-    if !std::io::stdin().is_terminal() {
+    if git::non_interactive() || !std::io::stdin().is_terminal() {
         return Ok(None);
     }
 
@@ -1301,7 +1301,7 @@ fn select_diff_worktree(
         ));
     }
 
-    if !std::io::stdin().is_terminal() {
+    if git::non_interactive() || !std::io::stdin().is_terminal() {
         return Err(AppError::usage(
             "no branch specified; interactive mode requires a terminal".to_string(),
         ));
@@ -1329,7 +1329,7 @@ fn resolve_diff_branch(repo: &domain::RepoRoot) -> Result<BranchName> {
         ));
     }
 
-    if !std::io::stdin().is_terminal() {
+    if git::non_interactive() || !std::io::stdin().is_terminal() {
         return Err(AppError::usage(
             "no branch specified; interactive mode requires a terminal".to_string(),
         ));

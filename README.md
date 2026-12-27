@@ -463,6 +463,19 @@ Git metadata prune. Explicit wt pruning of integrated checkouts still checks
 their identity. If reversing the move, account for any new physical registrations
 before restoring the original directory and unsetting the local setting.
 
+## Unattended operation
+
+Use `wt-core merge --status --json --non-interactive --remote-timeout-ms 5000`
+to suppress interactive selection and internal Git credential prompts and
+limit each read-only publication probe. A timeout leaves publication
+unverified. No timeout applies by default. This option does not interrupt
+mutating operations such as push, fetch or a merge hook.
+
+The flags apply to internal operations. The command passed to `exec` retains
+its own streams and prompt policy. Configure custom transports, SSH and hooks
+for unattended use separately. Unix timeout handling targets the probe process
+group. Other platforms stop the direct Git child.
+
 ## Output Modes
 
 | Flag                | Behavior                                                                  |

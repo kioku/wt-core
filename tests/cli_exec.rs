@@ -472,3 +472,24 @@ fn exec_metadata_is_separate_from_both_child_streams() {
     assert_eq!(record["event"], "exec_resolved");
     assert_eq!(record["branch"], "topic");
 }
+
+#[cfg(unix)]
+#[test]
+fn unattended_policy_does_not_change_exec_payload_prompts() {
+    let repo = fixtures::TestRepo::new();
+    wt_core()
+        .current_dir(repo.path())
+        .env("GIT_TERMINAL_PROMPT", "1")
+        .args([
+            "exec",
+            "main",
+            "--non-interactive",
+            "--",
+            "sh",
+            "-c",
+            "printf %s \"$GIT_TERMINAL_PROMPT\"",
+        ])
+        .assert()
+        .success()
+        .stdout("1");
+}
