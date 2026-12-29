@@ -40,3 +40,9 @@ Use disposable Git repositories for lifecycle tests. Check the installed hooks a
 - Worktree paths: `<repo>/.worktrees/<slug>--<8hex>/`
 - Main worktree is never removable
 - `remove` checks the expected branch tip before deletion. Respect `--keep-branch` and report partial cleanup.
+
+## Releases
+
+Keep the major version at zero. Use a minor release for breaking changes or
+significant features. Patch releases preserve compatibility. Document breaking
+changes and migration steps in the changelog.

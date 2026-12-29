@@ -685,6 +685,8 @@ cargo install --path . --no-default-features
 
 ## Compatibility
 
+Versioning follows [ZeroVer](https://0ver.org/). Minor releases may introduce breaking changes.
+
 | Dependency | Minimum Version |
 |------------|-----------------|
 | Git        | 2.39            |
