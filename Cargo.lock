@@ -801,6 +801,7 @@ dependencies = [
  "dunce",
  "libc",
  "predicates",
+ "rustix",
  "same-file",
  "serde",
  "serde_json",

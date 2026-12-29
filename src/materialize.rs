@@ -15,6 +15,8 @@ pub(crate) fn run_cache_helper_if_requested() -> Option<crate::error::Result<i32
 #[path = "cache_windows.rs"]
 mod cache_windows;
 
+#[cfg(unix)]
+use rustix::fs::{flock, FlockOperation};
 use std::ffi::OsString;
 use std::fs;
 use std::io;
@@ -105,11 +107,7 @@ struct CacheLock {
 impl Drop for CacheLock {
     fn drop(&mut self) {
         #[cfg(unix)]
-        {
-            use std::os::fd::AsRawFd;
-            // SAFETY: the parent descriptor remains open throughout this call.
-            unsafe { libc::flock(self.parent.as_raw_fd(), libc::LOCK_UN) };
-        }
+        let _ = flock(&self.parent, FlockOperation::Unlock);
         // Do not explicitly unlock the lease: children share its open-file
         // description and must retain it until their last descriptor closes.
     }
@@ -159,9 +157,7 @@ impl CacheLock {
                 }
                 #[cfg(unix)]
                 if parent_owned {
-                    use std::os::fd::AsRawFd;
-                    // SAFETY: parent is open and owned by this acquisition.
-                    unsafe { libc::flock(parent.as_raw_fd(), libc::LOCK_UN) };
+                    let _ = flock(&parent, FlockOperation::Unlock);
                 }
                 if started.elapsed() >= timeout {
                     return Err(AppError::conflict(format!(
@@ -207,41 +203,36 @@ impl CacheLock {
         }
     }
 
-    fn output(&self, command: &mut Command) -> io::Result<std::process::Output> {
+    fn output(&self, command: Command) -> io::Result<std::process::Output> {
         #[cfg(unix)]
         {
-            use std::os::fd::AsRawFd;
+            use rustix::io::{fcntl_setfd, FdFlags};
             use std::os::unix::process::CommandExt;
+            let mut command = command;
             // A fresh open-file description per child avoids sharing the probe's
             // exclusive lock with descendants. Parent ownership excludes new owners.
             let child_lease =
                 open_cache_lock(&self.lease_path).map_err(|e| io::Error::other(e.to_string()))?;
-            // SAFETY: child_lease is open throughout flock and command execution.
-            if unsafe { libc::flock(child_lease.as_raw_fd(), libc::LOCK_SH) } != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let descriptor = child_lease.as_raw_fd();
-            // SAFETY: only async-signal-safe fcntl runs after fork. The lease
-            // stays open until output returns, and no path is reopened here.
+            flock(&child_lease, FlockOperation::LockShared)?;
+            // SAFETY: the closure owns the file and only calls fcntl after fork.
+            // Consuming the command drops this copy before the descendant probe.
+            // Never explicitly unlock the lease shared by the descendants.
             unsafe {
                 command.pre_exec(move || {
-                    if libc::fcntl(descriptor, libc::F_SETFD, 0) < 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    Ok(())
+                    fcntl_setfd(&child_lease, FdFlags::empty()).map_err(Into::into)
                 });
             }
-            let output = command.output();
-            // Close only: explicit unlock would release descendants' shared OFD.
-            drop(child_lease);
-            output
+            command.output()
         }
         #[cfg(windows)]
         {
-            cache_windows::output(&self.parent, command)
+            cache_windows::output(&self.parent, &command)
         }
         #[cfg(not(any(unix, windows)))]
-        command.output()
+        {
+            let mut command = command;
+            command.output()
+        }
     }
 
     /// Probe from an otherwise unlocked OFD, after the parent's child FD closes.
@@ -274,20 +265,12 @@ impl CacheLock {
 
 #[cfg(unix)]
 fn unlock_cache_lease(file: &fs::File) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsRawFd;
-        // SAFETY: the probe descriptor remains open; no child inherits this OFD.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) } != 0 {
-            return Err(AppError::git(format!(
-                "cannot unlock cache probe: {}",
-                io::Error::last_os_error()
-            )));
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = file;
-    Ok(())
+    flock(file, FlockOperation::Unlock).map_err(|error| {
+        AppError::git(format!(
+            "cannot unlock cache probe: {}",
+            io::Error::from(error)
+        ))
+    })
 }
 
 #[cfg(not(windows))]
@@ -1257,7 +1240,7 @@ fn run_snapshot_git(args: Vec<OsString>, lock: Option<&CacheLock>) -> Result<Str
     command.args(args);
     git::sanitize_git_environment(&mut command);
     let output = match lock {
-        Some(lock) => lock.output(&mut command),
+        Some(lock) => lock.output(command),
         None => command.output(),
     }
     .map_err(|e| AppError::git(format!("failed to run git: {e}")))?;
@@ -1413,7 +1396,7 @@ mod tests {
             "cache-lease",
         ]);
         git::sanitize_git_environment(&mut command);
-        lock.output(&mut command).expect("leased child");
+        lock.output(command).expect("leased child");
     }
 
     #[cfg(unix)]
@@ -1460,7 +1443,7 @@ mod tests {
             "alias.background=! (printf ready > ready; while test ! -f finish; do sleep 0.05; done) >/dev/null 2>&1 &",
             "background",
         ]);
-        lock.output(&mut command).expect("initial Git exits");
+        lock.output(command).expect("initial Git exits");
         assert!(lock.wait_for_descendants(Duration::ZERO).is_err());
         let snapshot = root.path().join("snapshot");
         thread::scope(|scope| {
