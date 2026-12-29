@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io;
 use std::mem::size_of;
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
 use std::process::{Command, Output, Stdio};
 use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
@@ -110,11 +110,7 @@ pub(super) fn output(parent: &File, command: &Command) -> io::Result<Output> {
 }
 
 pub(super) fn run_helper(args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<i32> {
-    use std::os::windows::io::BorrowedHandle;
-    let stdin = std::io::stdin();
-    // SAFETY: stdin stays alive while its borrowed native handle is duplicated.
-    let borrowed = unsafe { BorrowedHandle::borrow_raw(stdin.as_raw_handle()) };
-    let lock = File::from(borrowed.try_clone_to_owned()?);
+    let lock = File::from(std::io::stdin().as_handle().try_clone_to_owned()?);
     validate_file(&lock)?;
     validate_share_denial(&lock)?;
     let job = Descendants::open(&lock)?;
