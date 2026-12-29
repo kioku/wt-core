@@ -5,6 +5,102 @@ All notable changes to this project will be documented in this file.
 This changelog is generated automatically by [git-cliff](https://git-cliff.org/)
 during the release workflow and is append-only — existing entries are never modified.
 
+## [0.6.0](https://github.com/kioku/wt-core/releases/tag/v0.6.0) — 2026-12-29
+
+### Bug Fixes
+
+- Revalidate managed checkout object independence
+- Make non-interactive wt entrypoint non-recursive
+- Preserve the lifecycle lock result on non-unix targets
+- Preserve the lifecycle lock result on non-unix targets (#109)
+- Update serde_json and replace yanked serde packages
+- Update serde_json and replace yanked serde packages (#111)
+- Unlock temporary lifecycle probes before closing descriptors
+- Unlock temporary lifecycle probes before closing descriptors (#113)
+- Retire a verified published merge journal without cleanup
+- Retire a verified published merge journal without cleanup (#116)
+- Preserve username-only ssh logins during materialization
+- Preserve username-only ssh logins during materialization (#117)
+- Preserve worktree paths containing newlines
+- Preserve worktree paths containing newlines (#125)
+- Verify checkout identity before navigation and execution
+- Verify checkout identity before navigation and execution (#126)
+- Distinguish prune eligibility from integration
+- Distinguish prune eligibility from integration (#128)
+- Compare exact commits when pruning integrated branches
+- Compare exact commits when pruning integrated branches (#135)
+- Preserve checkout path whitespace in nushell
+- Preserve checkout path whitespace in nushell (#137)
+- Reject repository discovery through unrelated metadata parents
+- Reject repository discovery through unrelated metadata parents (#149)
+- Verify checkout identity before dirty diffs
+- Verify checkout identity before dirty diffs (#150)
+- Verify checkout hooks and report incomplete add operations
+- Verify checkout hooks and report incomplete add operations (#151)
+- Compare and merge exact branch identities when tags overlap
+- Compare and merge exact branch identities when tags overlap (#152)
+- Return the same managed path spelling on reuse
+- Protect the current checkout during prune
+- Protect the current checkout during prune (#164)
+- Recognize older merge reverts and skip unrelated patch checks
+- Recognize older merge reverts and skip unrelated patch checks (#165)
+- Refuse checkout reuse when configured links are incomplete
+- Refuse checkout reuse when configured links are incomplete (#167)
+- Reflect managed merge blockers in prune previews
+- Reflect managed merge blockers in prune previews (#168)
+
+### Documentation
+
+- Update changelog for v0.5.0
+- Show direct commands for scripts and fresh shells
+
+### Features
+
+- Validate an explicitly configured external worktree directory
+- Validate an explicitly configured external worktree directory (#115)
+- Add a separate metadata file for exec
+- Add a separate metadata file for exec (#129)
+- Expose the verified merge finish key in status json
+- Expose the verified merge finish key in status json (#130)
+- Expose checkout state and diagnostic reasons in json
+- Expose checkout state and diagnostic reasons in json (#153)
+- Expose command capabilities and structured failure reasons
+- Expose command capabilities and structured failure reasons (#155)
+- Allow explicit reuse of a verified managed checkout
+- Allow explicit reuse of a verified managed checkout (#156)
+- Support unattended selection and bounded publication probes
+- Support unattended selection and bounded publication probes (#157)
+
+### Miscellaneous
+
+- Bump xattr from 1.6.1 to 1.7.0
+- Bump xattr from 1.6.1 to 1.7.0 (#102)
+- Bump clap from 4.6.6 to 4.6.7
+- Bump clap from 4.6.6 to 4.6.7 (#97)
+- Bump libc from 0.2.189 to 0.2.191
+- Bump libc from 0.2.189 to 0.2.191 (#101)
+- Bump unicode-width from 0.2.2 to 0.2.3
+- Bump unicode-width from 0.2.2 to 0.2.3 (#103)
+- Bump cachix/install-nix-action from 31 to 32
+- Bump cachix/install-nix-action from 31 to 32 (#106)
+- Prepare wt-core 0.6.0 and document versioning
+
+### Performance
+
+- Reuse verified cache snapshots
+- Validate external registrations once per read
+- Validate external registrations once per read (#127)
+- Query publication once per merge status
+- Query publication once per merge status (#131)
+- Combine checkout navigation queries
+- Combine checkout navigation queries (#132)
+- Reuse the registration index within a prune preview
+- Reuse the registration index within a prune preview (#138)
+- Share list comparisons across identical tips
+- Share list comparisons across identical tips (#154)
+- Validate external registrations once during targeted removal
+- Validate external registrations once during targeted removal (#166)
+
 ## [0.5.0](https://github.com/kioku/wt-core/releases/tag/v0.5.0) — 2026-10-01
 
 ### Bug Fixes
