@@ -4,6 +4,8 @@
 //! module owns its typed lifecycle/progress values and the filesystem rules
 //! that make the journal safe to replace and recover.
 
+#[cfg(unix)]
+use rustix::fs::{flock, FlockOperation};
 use std::fs;
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -67,11 +69,15 @@ impl MergeLifecycleLock {
     /// to cooperating `wt-core` parent serialization.
     #[cfg(unix)]
     pub(crate) fn spawn_child(&self, command: &mut Command) -> io::Result<std::process::Child> {
+        use std::os::unix::ffi::OsStrExt;
         use std::os::unix::process::CommandExt;
 
-        let child_lock_path = self.child_lock_path.clone();
-        // SAFETY: this callback only opens and locks the private child lease
-        // in the forked child, before it executes the requested program.
+        // Allocate before fork. The callback must not touch the allocator.
+        let bytes = self.child_lock_path.as_os_str().as_bytes();
+        let child_lock_path = std::ffi::CString::new(bytes)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "lock path contains NUL"))?;
+        // SAFETY: the callback borrows an already terminated path and performs
+        // only open, nonblocking flock, and close on failure.
         unsafe {
             command.pre_exec(move || acquire_child_lock(&child_lock_path));
         }
@@ -304,21 +310,10 @@ fn new_operation_id() -> String {
 
 #[cfg(unix)]
 pub(crate) fn try_lock_exclusive(file: &fs::File) -> io::Result<bool> {
-    use std::os::fd::AsRawFd;
-
-    // SAFETY: the descriptor belongs to `file` and remains open for the call.
-    let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if result == 0 {
-        return Ok(true);
-    }
-    let error = io::Error::last_os_error();
-    if error
-        .raw_os_error()
-        .is_some_and(|code| code == libc::EWOULDBLOCK || code == libc::EAGAIN)
-    {
-        Ok(false)
-    } else {
-        Err(error)
+    match flock(file, FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(true),
+        Err(error) if io::Error::from(error).kind() == io::ErrorKind::WouldBlock => Ok(false),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -394,35 +389,20 @@ fn open_child_lock(path: &Path) -> io::Result<fs::File> {
 
 #[cfg(unix)]
 fn release_parent_lock(file: &fs::File) {
-    use std::os::fd::AsRawFd;
-
-    // SAFETY: the descriptor belongs to `file` and remains open for the
-    // unlock. This prevents a forked unrelated child from extending the
-    // parent lease until exec.
-    let _ = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+    // Explicit unlock prevents unrelated children from extending the parent lease.
+    let _ = flock(file, FlockOperation::Unlock);
 }
 
 #[cfg(unix)]
-fn acquire_child_lock(path: &Path) -> io::Result<()> {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::io::RawFd;
+fn acquire_child_lock(path: &std::ffi::CStr) -> io::Result<()> {
+    use rustix::fs::{open, Mode, OFlags};
+    use std::os::fd::IntoRawFd;
 
-    let path = CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "lock path contains NUL"))?;
-    // SAFETY: the path is NUL-terminated and the child lock file was created
-    // privately by the parent before this callback runs.
-    let descriptor: RawFd = unsafe { libc::open(path.as_ptr(), libc::O_RDWR) };
-    if descriptor < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: the descriptor belongs to this callback's child process.
-    if unsafe { libc::flock(descriptor, libc::LOCK_EX | libc::LOCK_NB) } < 0 {
-        let error = io::Error::last_os_error();
-        // SAFETY: descriptor was opened successfully above.
-        unsafe { libc::close(descriptor) };
-        return Err(error);
-    }
+    let lease = open(path, OFlags::RDWR, Mode::empty())?;
+    flock(&lease, FlockOperation::NonBlockingLockExclusive)?;
+    // Only the intended child inherits this descriptor across exec. On error
+    // OwnedFd closes it. On success the last descendant releases the lease.
+    let _ = lease.into_raw_fd();
     Ok(())
 }
 
@@ -661,6 +641,30 @@ mod tests {
     fn finish_blocking_child(mut child: std::process::Child) {
         drop(child.stdin.take());
         child.wait().expect("blocking child should exit");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_exec_releases_child_lease_for_retry() {
+        let root = tempfile::tempdir().expect("repository");
+        let path = root.path().join("state/merge.lock");
+        let lock = acquire_merge_lifecycle_lock(&path).expect("owner");
+        let mut missing = Command::new(root.path().join("missing-command"));
+        let error = lock
+            .spawn_child(&mut missing)
+            .expect_err("missing executable");
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        let mut command = blocking_child();
+        let mut child = lock.spawn_child(&mut command).expect("retry");
+        wait_for_child_ready(&mut child);
+        let mut contender = blocking_child();
+        let busy = lock
+            .spawn_child(&mut contender)
+            .expect_err("child already owns lease");
+        assert_eq!(busy.kind(), io::ErrorKind::WouldBlock);
+        finish_blocking_child(child);
+        drop(lock);
+        acquire_merge_lifecycle_lock(&path).expect("recovery");
     }
 
     #[cfg(unix)]

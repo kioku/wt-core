@@ -177,9 +177,10 @@ fn probe_output(
         let remaining = timeout.saturating_sub(start.elapsed());
         if remaining.is_zero() {
             #[cfg(unix)]
-            // SAFETY: this unreaped child leads its own process group.
-            unsafe {
-                libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+            {
+                use rustix::process::{kill_process_group, Pid, Signal};
+                // This unreaped child leads the group created for this probe.
+                let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
             }
             let _ = child.kill();
             child.wait()?;

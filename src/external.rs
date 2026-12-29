@@ -26,8 +26,7 @@ fn invalid() -> AppError {
 
 #[cfg(unix)]
 fn effective_uid() -> u32 {
-    // SAFETY: geteuid has no preconditions.
-    unsafe { libc::geteuid() }
+    rustix::process::geteuid().as_raw()
 }
 
 // An isolated Linux build can have an unmapped owner on /. A direct

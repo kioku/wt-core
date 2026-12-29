@@ -11,8 +11,7 @@ pub fn validate_source(source: &Path) -> Result<()> {
     {
         use std::os::unix::fs::MetadataExt;
         let metadata = fs::metadata(source).map_err(copy_error)?;
-        // SAFETY: geteuid has no arguments, pointers, or preconditions.
-        if metadata.uid() != unsafe { libc::geteuid() } {
+        if metadata.uid() != rustix::process::geteuid().as_raw() {
             return Err(AppError::git(
                 "local source must be owned by the current user",
             ));
