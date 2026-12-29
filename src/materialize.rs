@@ -309,8 +309,7 @@ fn open_cache_lock(path: &Path) -> Result<fs::File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        // SAFETY: geteuid has no preconditions.
-        let owner = unsafe { libc::geteuid() };
+        let owner = rustix::process::geteuid().as_raw();
         if metadata.uid() != owner || metadata.mode() & 0o777 != 0o600 || metadata.nlink() != 1 {
             return Err(AppError::conflict(
                 "cache lock has unsafe ownership, permissions, or links",
