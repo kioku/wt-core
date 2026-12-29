@@ -320,7 +320,7 @@ pub(crate) fn try_lock_exclusive(file: &fs::File) -> io::Result<bool> {
 #[cfg(windows)]
 pub(crate) fn try_lock_exclusive(file: &fs::File) -> io::Result<bool> {
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::{GetLastError, ERROR_LOCK_VIOLATION};
+    use windows_sys::Win32::Foundation::ERROR_LOCK_VIOLATION;
     use windows_sys::Win32::Storage::FileSystem::{
         LockFileEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
     };
@@ -342,11 +342,11 @@ pub(crate) fn try_lock_exclusive(file: &fs::File) -> io::Result<bool> {
     if result != 0 {
         return Ok(true);
     }
-    let error = unsafe { GetLastError() };
-    if error == ERROR_LOCK_VIOLATION {
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(ERROR_LOCK_VIOLATION as i32) {
         Ok(false)
     } else {
-        Err(io::Error::from_raw_os_error(error as i32))
+        Err(error)
     }
 }
 

@@ -4,7 +4,7 @@
 use std::fs::{File, OpenOptions};
 use std::mem::size_of;
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, IntoRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -132,9 +132,7 @@ fn native_git_fixture() {
         let child = leaf.spawn().expect("ordinary Git descendant");
         // Windows has no waitpid zombies. Close the process handle explicitly
         // while the ordinary descendant continues; the coordinator releases it.
-        let raw = child.into_raw_handle();
-        // SAFETY: ownership was transferred out of Child just above.
-        drop(unsafe { OwnedHandle::from_raw_handle(raw) });
+        drop(OwnedHandle::from(child));
         if std::env::var("WT_NATIVE_CACHE_HOLD_GIT").as_deref() == Ok("1") {
             await_condition(|| root.join("finish").exists());
         }
