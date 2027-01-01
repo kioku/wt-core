@@ -50,7 +50,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: dtolnay/rust-toolchain@2f23094580934550665656a20a304b836fc9c39b # 1.85.0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # 1.85.0
       - name: Check supported Rust minimum
         run: cargo check --locked --all-targets
       - name: Check non-interactive build at supported minimum
